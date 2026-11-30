@@ -1,0 +1,10 @@
+body{max-width:44em;margin:0 auto;padding:1em;font:17px/1.6 Georgia,serif;color:#1c1c1c;background:#fff}
+img{max-width:100%;height:auto}
+pre{white-space:pre-wrap;background:#f4f4f4;padding:.8em;font-size:.85em}
+code{font-family:Consolas,monospace}
+table{border-collapse:collapse}
+td,th{border:1px solid #bbb;padding:.3em .6em;vertical-align:top}
+blockquote{border-left:3px solid #ccc;margin-left:0;padding-left:1em;color:#444}
+.by{color:#666;font-size:.85em}
+.x-print-bar{font:14px sans-serif;border-bottom:1px solid #ddd;padding-bottom:.6em;margin-bottom:1em}
+@media print{.x-print-bar{display:none}body{max-width:none;padding:0}}

@@ -3,9 +3,13 @@
 // and only to the origin that embeds us. Nothing is accepted back.
 (function () {
   if (window.parent === window) return; // standalone tab
-  let target = "*";
+  // The embedding page's origin: from the browser, else what our own content script
+  // put in the address. Without it only "ready" (which says nothing) is sent.
+  let target = "";
   try { if (location.ancestorOrigins && location.ancestorOrigins.length) target = location.ancestorOrigins[0]; } catch {}
-  const post = (msg) => { try { parent.postMessage({ __fetchall: msg.type, ...msg }, target); } catch {} };
+  if (!target) target = new URLSearchParams(location.hash.slice(1)).get("o") || "";
+  if (!/^https?:\/\//.test(target)) target = "";
+  const post = (msg) => { if (!target && msg.type !== "ready") return; try { parent.postMessage({ __fetchall: msg.type, ...msg }, target || "*"); } catch {} };
   post({ type: "ready" });
   let last = "";
   setInterval(() => {

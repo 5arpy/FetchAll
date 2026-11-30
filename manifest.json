@@ -2,23 +2,28 @@
   "manifest_version": 3,
   "name": "FetchAll",
   "short_name": "FetchAll",
-  "version": "3.1.1",
+  "version": "3.3.0",
   "description": "Save videos, audio, images and files from the page you are on. HLS and plain DASH, queue, history. Free, local.",
   "minimum_chrome_version": "121",
   "browser_specific_settings": {
     "gecko": { "id": "fetchall@placeholder.invalid", "strict_min_version": "128.0" }
   },
-  "permissions": ["webRequest", "webNavigation", "declarativeNetRequestWithHostAccess", "downloads", "storage", "scripting", "clipboardWrite", "notifications", "contextMenus", "pageCapture"],
+  "permissions": ["webRequest", "webNavigation", "declarativeNetRequestWithHostAccess", "downloads", "storage", "scripting", "clipboardWrite", "notifications", "contextMenus", "pageCapture", "alarms", "downloads.open"],
   "host_permissions": ["<all_urls>"],
+  "omnibox": { "keyword": "fa" },
   "commands": {
     "toggle-panel": {
       "suggested_key": { "default": "Alt+Shift+F" },
       "description": "Show or hide the FetchAll panel"
+    },
+    "save-main": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Save the main video on this page"
     }
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["lib/util.js", "background.js"]
+    "scripts": ["lib/util.js", "lib/words.js", "lib/netlog.js", "lib/formats.js", "extras-bg.js", "background.js"]
   },
   "content_scripts": [
     {

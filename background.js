@@ -1,10 +1,12 @@
-// FetchAll 3.0 background: media sniffer, per-tab state (storage.session),
+// FetchAll background: media sniffer, per-tab state (storage.session),
 // single writer for queue/history/settings, per-job header replay (DNR),
 // panel tokens, context menus, page files and page saving.
 // The message API is documented in coord/reports/PKG-1A-interface.md.
 /* global importScripts */
-if (typeof importScripts === "function" && !(self.FA && self.FA.util)) importScripts("lib/util.js");
-const U = self.FA.util;
+if (typeof importScripts === "function" && !(self.FA && self.FA.util)) importScripts("lib/util.js", "lib/words.js", "lib/netlog.js");
+const U = self.FA.util, W = self.FA.words;
+// [extras] Files and More tools
+if (typeof importScripts === "function") importScripts("lib/formats.js", "extras-bg.js");
 
 const EXT_ID = chrome.runtime.id;
 const EXT_ORIGIN = new URL(chrome.runtime.getURL("/")).origin;
@@ -22,8 +24,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // "tokens", "panels", "dnr_jobs", "rule_seq", fetchall_progress
 const tabs = new Map();
 let headers = { byUrl: {}, byOrigin: {} };
-let meta = { tokens: {}, panels: {}, dnr_jobs: {}, rule_seq: 1000 };
+let meta = { tokens: {}, panels: {}, dnr_jobs: {}, rule_seq: 1000, armed: {} };
 let loading = null;
+// the settings the sniffer needs, kept current
+let prefs = U.sanitizeSettings({});
+chrome.storage.onChanged.addListener((chg, area) => {
+  if (area !== "local" || !chg.settings) return;
+  prefs = U.sanitizeSettings(chg.settings.newValue);
+  for (const id of tabs.keys()) badge(id);
+});
 function ready() {
   if (!loading) loading = (async () => {
     let all = {};
@@ -31,8 +40,13 @@ function ready() {
     for (const [k, v] of Object.entries(all)) {
       if (k.startsWith("tab:") && v && v.videos) tabs.set(+k.slice(4), v);
     }
-    if (all.hdr && all.hdr.byOrigin) headers = all.hdr;
+    if (all.hdr && all.hdr.byOrigin) {
+      headers = all.hdr;
+      // records written by an earlier version may hold sign-in headers: drop everything but the allowed ones
+      for (const map of [headers.byUrl, headers.byOrigin]) for (const r of Object.values(map)) r.h = (r.h || []).filter(([n]) => /^(referer|origin|sec-fetch-.*)$/i.test(n));
+    }
     for (const k of Object.keys(meta)) if (all[k] !== undefined) meta[k] = all[k];
+    try { prefs = U.sanitizeSettings((await chrome.storage.local.get("settings")).settings); } catch {}
   })();
   return loading;
 }
@@ -61,15 +75,44 @@ function dropTab(tabId) {
   touchTab(tabId);
   badge(tabId);
 }
+// host+path: signing hosts give the same stream a new query on every request
+const address = (u) => { try { const x = new URL(u); return x.host + x.pathname; } catch { return u; } };
+// Is `url` a stream or piece that a known playlist is made of?
+function ownerOf(e, url) {
+  const a = address(url);
+  for (const [u, it] of Object.entries(e.videos)) {
+    if (u === url) continue;
+    if (it.childUrls && (it.childUrls.includes(url) || it.childUrls.some((c) => U.sameOnMirror(c, url)))) return u;
+    // a child that shares the playlist's own path is told apart by its query: exact only
+    if (it.children && a !== address(u) && it.children.includes(a)) return u;
+  }
+  return null;
+}
+function fold(e) {
+  for (const [u, it] of Object.entries(e.videos)) {
+    if (it.childUrls && it.childUrls.length) continue; // a master stays listed
+    const owner = ownerOf(e, u);
+    if (owner) it.hiddenBy = owner;
+  }
+}
 function visibleVideos(e) {
   return Object.values(e.videos).filter((v) => !v.hiddenBy || !e.videos[v.hiddenBy]);
 }
+// "" = FetchAll watches this tab; otherwise why not
+function offReason(tabId, pageUrl) {
+  const e = tabs.get(tabId);
+  const site = W.siteOff(U.hostOf((e && e.page.mainUrl) || pageUrl || ""), prefs);
+  if (site) return site;
+  return prefs.clickToScan && !meta.armed[tabId] ? "click" : "";
+}
+const busyTabs = new Map(); // tabId -> percent of the downloads running from that tab
 function badge(tabId) {
   const e = tabs.get(tabId);
-  const n = e ? visibleVideos(e).length : 0;
+  const n = e && !offReason(tabId) ? visibleVideos(e).length : 0;
+  const busy = busyTabs.get(tabId);
   try {
-    chrome.action.setBadgeText({ tabId, text: n ? String(n) : "" }).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({ color: "#1f6feb" }).catch(() => {});
+    chrome.action.setBadgeText({ tabId, text: busy !== undefined ? busy + "%" : prefs.badge && n ? String(n) : "" }).catch(() => {});
+    chrome.action.setBadgeBackgroundColor({ tabId, color: busy !== undefined ? "#15803d" : "#1f6feb" }).catch(() => {});
   } catch {}
 }
 
@@ -91,8 +134,16 @@ function bindNames(e) {
 
 function addVideo(tabId, url, extra) {
   if (!U.isHttp(url) || tabId < 0) return;
+  if (offReason(tabId, extra.initiator)) return;
   const e = tabEntry(tabId);
   const now = Date.now();
+  // one file seen under two addresses (before and after a redirect) is one entry:
+  // keep the address that was asked for first, it is the lasting one
+  const alias = e.alias || {};
+  if (alias[url] && e.videos[alias[url]]) url = alias[url];
+  for (const [to, from] of Object.entries(alias)) {
+    if (from === url && !e.videos[url] && e.videos[to]) { e.videos[url] = { ...e.videos[to], url }; delete e.videos[to]; }
+  }
   const old = e.videos[url];
   const at = extra.at || now;
   if (old) {
@@ -108,11 +159,13 @@ function addVideo(tabId, url, extra) {
   }
   // Tokenized hosts mint a new query string per play: same path = same
   // video, fresher URL. Replace the stale one.
+  let carried = null;
   if (extra.type === "hls" || extra.type === "dash") {
     const base = U.pathOf(url) + "@" + U.hostOf(url);
     for (const [u, it] of Object.entries(e.videos)) {
       if (it.type === extra.type && U.pathOf(u) + "@" + U.hostOf(u) === base) {
         delete e.videos[u];
+        if (it.children) carried = { children: it.children, childUrls: it.childUrls };
         for (const other of Object.values(e.videos)) if (other.hiddenBy === u) other.hiddenBy = url;
         break;
       }
@@ -136,6 +189,8 @@ function addVideo(tabId, url, extra) {
     kind: extra.kind || (extra.type === "audio" ? "audio" : "video"),
     hiddenBy: null, firstSeen: now, lastSeen: now, reqAt: at
   };
+  if (carried) Object.assign(e.videos[url], carried);
+  e.videos[url].hiddenBy = ownerOf(e, url);
   // The top page's names label this video: ask again now, because a single-page
   // site may have moved to another episode since the last look.
   e.videos[url].bindUntil = now + NAME_BIND_MS;
@@ -146,11 +201,23 @@ function addVideo(tabId, url, extra) {
 
 // ======================= network sniffing =======================
 const SNIFF_TYPES = ["xmlhttprequest", "media", "other", "main_frame", "sub_frame", "object"];
+chrome.webRequest.onBeforeRedirect.addListener((d) => {
+  if (d.tabId < 0 || isOurs(d) || !["xmlhttprequest", "media", "other", "object"].includes(d.type)) return;
+  ready().then(() => {
+    const e = tabEntry(d.tabId);
+    const alias = e.alias || (e.alias = {});
+    const first = alias[d.url] || d.url;
+    if (d.redirectUrl !== first && U.isHttp(d.redirectUrl)) alias[d.redirectUrl] = first;
+    const keys = Object.keys(alias);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 100))) delete alias[k];
+    touchTab(d.tabId);
+  });
+}, { urls: ["http://*/*", "https://*/*"] });
 chrome.webRequest.onBeforeRequest.addListener((d) => {
   if (d.tabId < 0 || isOurs(d) || !SNIFF_TYPES.includes(d.type)) return;
   const c = U.classify(d.url, "", { xhr: d.type === "xmlhttprequest" });
   if (!c.type || c.segment) return;
-  ready().then(() => addVideo(d.tabId, d.url, { type: c.type, frameId: d.frameId, source: "network", at: d.timeStamp }));
+  ready().then(() => addVideo(d.tabId, d.url, { type: c.type, frameId: d.frameId, source: "network", at: d.timeStamp, initiator: d.initiator || d.documentUrl }));
 }, { urls: ["http://*/*", "https://*/*"] });
 
 // Request headers are noted before anyone knows what the answer is. Forget them again for
@@ -181,15 +248,14 @@ chrome.webRequest.onHeadersReceived.addListener((d) => {
   let size = parseInt(h("content-length"), 10) || 0;
   const cr = h("content-range").match(/\/(\d+)$/);
   if (cr) size = parseInt(cr[1], 10) || size;
-  ready().then(() => addVideo(d.tabId, d.url, { type: c.type, size, frameId: d.frameId, source: "network", at: d.timeStamp }));
+  ready().then(() => addVideo(d.tabId, d.url, { type: c.type, size, frameId: d.frameId, source: "network", at: d.timeStamp, initiator: d.initiator || d.documentUrl }));
 }, { urls: ["http://*/*", "https://*/*"] }, ["responseHeaders"]);
 
-// --- capture of the player's own request headers, replayed later on OUR
-// requests for that media (same technique as the baseline / VDH). Only
-// media-ish requests from tabs are recorded, never our own.
+// --- how the player asked for media, replayed on OUR requests for it. Only the
+// headers that say which page asked: cookies, Authorization and any other
+// sign-in header are never read into storage.
 const HEADERS_TTL = 15 * 60 * 1000;
-const REPLAY_ALLOW = [/^Sec-Fetch-/i, /^Cookie$/i, /^Origin$/i, /^Referer$/i];
-const FETCH_FORBIDDEN = /^(range|proxy-.*|user-agent|accept-charset|accept-encoding|access-control-request-.*|connection|content-length|cookie|date|dnt|expect|host|keep-alive|origin|referer|sec-.*|te|trailer|transfer-encoding|upgrade|via|priority)$/i;
+const REPLAY_ALLOW = [/^Sec-Fetch-/i, /^Origin$/i, /^Referer$/i];
 function onSendHeaders(d) {
   try {
     if (d.tabId < 0 || isOurs(d) || !d.requestHeaders) return;
@@ -198,13 +264,15 @@ function onSendHeaders(d) {
     // playlists without an extension are XHR too: keep XHR, drop obvious non-media
     if (!c.type && !c.segment && !(d.type === "xmlhttprequest" && !/\.(js|css|json|png|jpe?g|gif|webp|svg|woff2?|html?)(\?|$)/i.test(d.url))) return;
     const keep = d.requestHeaders
-      .filter((x) => x.value && (REPLAY_ALLOW.some((rx) => rx.test(x.name)) || !FETCH_FORBIDDEN.test(x.name)) && !/^(accept|accept-language|cache-control|pragma|if-.*)$/i.test(x.name))
+      .filter((x) => x.value && REPLAY_ALLOW.some((rx) => rx.test(x.name)))
       .map((x) => [x.name, x.value]);
     if (!keep.length) return;
     ready().then(() => {
       const rec = { h: keep, ts: Date.now() };
       headers.byUrl[d.url] = rec;
       headers.byOrigin[new URL(d.url).origin] = rec;
+      // nothing older than the replay window stays behind
+      for (const map of [headers.byUrl, headers.byOrigin]) for (const [k, v] of Object.entries(map)) if (rec.ts - v.ts > HEADERS_TTL) delete map[k];
       const keys = Object.keys(headers.byUrl);
       if (keys.length > 300) {
         keys.sort((a, b) => headers.byUrl[a].ts - headers.byUrl[b].ts).slice(0, keys.length - 250).forEach((k) => delete headers.byUrl[k]);
@@ -216,7 +284,7 @@ function onSendHeaders(d) {
 try {
   chrome.webRequest.onSendHeaders.addListener(onSendHeaders, { urls: ["http://*/*", "https://*/*"] }, ["requestHeaders", "extraHeaders"]);
 } catch {
-  // Firefox has no "extraHeaders" (and needs none for Cookie/Referer)
+  // Firefox has no "extraHeaders" (and needs none for Referer)
   chrome.webRequest.onSendHeaders.addListener(onSendHeaders, { urls: ["http://*/*", "https://*/*"] }, ["requestHeaders"]);
 }
 function findHeaders(url) {
@@ -239,6 +307,8 @@ function findHeaders(url) {
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await ready();
   dropTab(tabId);
+  busyTabs.delete(tabId);
+  if (meta.armed[tabId]) { delete meta.armed[tabId]; touchMeta(); }
   await panelsGone((p) => p.hostTabId === tabId);
 });
 chrome.webNavigation.onCommitted.addListener(async (d) => {
@@ -337,9 +407,12 @@ async function panelHello(msg, sender) {
     targetTabId: rec.targetTabId, hostTabId: sender.tab.id, frameId: sender.frameId,
     documentId: sender.documentId || null, standalone: rec.standalone, ts: Date.now()
   };
+  const firstLook = !meta.armed[rec.targetTabId];
+  meta.armed[rec.targetTabId] = true;
   touchMeta();
   await flush();
   sweepOwners();
+  if (firstLook && prefs.clickToScan) chrome.tabs.sendMessage(rec.targetTabId, { kind: "rescan" }).catch(() => {});
   return { ok: true, panelId, tabId: rec.targetTabId, standalone: rec.standalone, extId: EXT_ID };
 }
 // Panels that died: release their queue items and header rules.
@@ -399,7 +472,7 @@ async function armRules(jobId, panelId, urls, pageUrl) {
   touchMeta();
   if (!add.length) return { ok: true, headers: [], rules: job.ids.length };
   const slim = (rules, rx) => rules.map((r) => ({ ...r, action: { ...r.action, requestHeaders: r.action.requestHeaders.filter((h) => rx.test(h.header)) } })).filter((r) => r.action.requestHeaders.length);
-  for (const variant of [add, slim(add, /^(?!cookie$)/i), slim(add, /^(referer|origin)$/i)]) {
+  for (const variant of [add, slim(add, /^(referer|origin)$/i)]) {
     try {
       await chrome.declarativeNetRequest.updateSessionRules({ addRules: variant });
       job.ids.push(...variant.map((r) => r.id));
@@ -431,8 +504,9 @@ async function sweepRules() {
 let libChain = Promise.resolve();
 function withLib(fn) {
   const run = libChain.then(async () => {
-    const o = await chrome.storage.local.get([K.queue, K.history]);
+    const o = await chrome.storage.local.get([K.queue, K.history, K.settings]);
     const lib = {
+      stripTokens: !!(o[K.settings] && o[K.settings].stripTokens),
       queue: Array.isArray(o[K.queue]) ? o[K.queue] : [],
       history: Array.isArray(o[K.history]) ? o[K.history] : [],
       dirty: false
@@ -457,9 +531,13 @@ function capQueue(q) {
   }
   return out;
 }
+async function isPrivateTab(tabId) {
+  try { return !!(await chrome.tabs.get(tabId)).incognito; } catch { return false; }
+}
 function addHistory(lib, entry) {
   const h = U.sanitizeHistory({ ...entry, id: U.newId("h"), date: Date.now() });
   if (!h) return null;
+  if (lib.stripTokens) for (const k of ["url", "masterUrl", "pageUrl"]) h[k] = U.stripTokens(h[k]);
   lib.history.unshift(h);
   lib.dirty = true;
   return h;
@@ -492,7 +570,7 @@ async function checkDownload(id) {
     it.error = ok ? "" : "download " + String(item.error || "interrupted").toLowerCase();
     it.owner = null;
     it.result = { outName: item.filename || "", size: item.fileSize || item.bytesReceived || 0, via: "browser download", notes: [] };
-    addHistory(lib, { url: it.mediaUrl, pageUrl: it.pageUrl, filename: it.filename, type: it.type, host: it.host, size: it.result.size, via: "browser download", status: it.status, error: it.error, downloadId: id });
+    addHistory(lib, { ...it, url: it.mediaUrl, masterUrl: it.masterUrl, pageUrl: it.pageUrl, filename: it.filename, type: it.type, host: it.host, size: it.result.size, via: "browser download", status: it.status, error: it.error, downloadId: id });
     lib.dirty = true;
   });
 }
@@ -510,6 +588,7 @@ async function setProgress(id, p) {
 const Q = {
   async add(msg, panel) {
     const added = [], dup = [];
+    const secret = await isPrivateTab(panel ? panel.targetTabId : msg.tabId);
     await withLib((lib) => {
       for (const raw of (msg.items || []).slice(0, 500)) {
         const it = U.sanitizeQueueItem(raw, false);
@@ -518,6 +597,7 @@ const Q = {
         if (ex) { dup.push(ex.id); continue; }
         it.tabId = panel ? panel.targetTabId : (Number.isInteger(msg.tabId) ? msg.tabId : null);
         if (msg.autostart && Number.isInteger(it.tabId)) it.autostart = it.tabId;
+        it.private = secret;
         lib.queue.push(it);
         added.push(it.id);
         lib.dirty = true;
@@ -531,7 +611,9 @@ const Q = {
     await withLib((lib) => {
       for (const it of lib.queue) {
         if (msg.ids && !msg.ids.includes(it.id)) continue;
+        if (Array.isArray(msg.skip) && msg.skip.includes(it.id)) continue; // already tried in this batch
         if (msg.autostartOnly && it.autostart !== panel.targetTabId) continue;
+        if (it.hold) continue; // paused by the user
         const free = it.status === "queued" || it.status === "error" || (it.status === "downloading" && !liveOwner(it));
         if (!free) continue;
         if (!msg.ids && !msg.autostartOnly && it.status === "error" && !msg.includeErrors) continue;
@@ -568,10 +650,13 @@ const Q = {
       it.error = msg.ok ? "" : String(msg.error || "failed").slice(0, 200);
       it.downloadId = Number.isInteger(msg.downloadId) ? msg.downloadId : null;
       const r = msg.result || {};
-      it.result = { outName: String(r.outName || "").slice(0, 300), size: +r.size || 0, via: String(r.via || "").slice(0, 60), notes: (r.notes || []).slice(0, 6).map((n) => String(n).slice(0, 300)) };
+      it.result = { outName: String(r.outName || "").slice(0, 300), size: +r.size || 0, via: String(r.via || "").slice(0, 60), notes: (r.notes || []).slice(0, 6).map((n) => String(n).slice(0, 300)), partial: !!r.partial, checked: String(r.checked || "").slice(0, 200) };
       if (r.duration && !it.duration) it.duration = +r.duration || 0;
+      // private windows: no history; a finished item leaves the queue, a failed one stays so it is not lost unseen
+      if (it.private) { if (msg.ok) lib.queue.splice(lib.queue.indexOf(it), 1); lib.dirty = true; entry = {}; return; }
       entry = addHistory(lib, {
-        url: it.mediaUrl, masterUrl: it.masterUrl, pageUrl: it.pageUrl, filename: it.result.outName || it.filename,
+        partial: it.result.partial,
+        ...it, url: it.mediaUrl, masterUrl: it.masterUrl, pageUrl: it.pageUrl, filename: it.result.outName || it.filename,
         type: it.type, host: it.host, size: it.result.size, via: it.result.via, notes: it.result.notes,
         status: it.status, error: it.error, downloadId: it.downloadId
       });
@@ -586,9 +671,34 @@ const Q = {
       const it = lib.queue.find((x) => x.id === msg.id);
       if (!it || !msg.patch) return;
       if (typeof msg.patch.filename === "string") it.filename = U.safeName(U.stripMediaExt(msg.patch.filename));
+      if (typeof msg.patch.hold === "boolean") { it.hold = msg.patch.hold; if (it.hold) it.autostart = null; }
       lib.dirty = ok = true;
     });
     return { ok };
+  },
+  // where in line: "top" (do next), "up" or "down"
+  async move(msg) {
+    await withLib((lib) => {
+      const at = lib.queue.findIndex((x) => x.id === msg.id);
+      if (at < 0) return;
+      const to = msg.to === "top" ? 0 : msg.to === "down" ? Math.min(lib.queue.length - 1, at + 1) : Math.max(0, at - 1);
+      lib.queue.splice(to, 0, ...lib.queue.splice(at, 1));
+      lib.dirty = true;
+    });
+    return { ok: true };
+  },
+  // put removed items back (Undo)
+  async restore(msg) {
+    await withLib((lib) => {
+      for (const raw of (msg.items || []).slice(0, 500)) {
+        const it = U.sanitizeQueueItem(raw, true);
+        if (!it || lib.queue.some((x) => x.id === it.id)) continue;
+        it.status = it.status === "downloading" ? "queued" : it.status; it.owner = null; it.autostart = null;
+        lib.queue.splice(Math.min(lib.queue.length, Number.isInteger(raw.at) ? raw.at : lib.queue.length), 0, it);
+        lib.dirty = true;
+      }
+    });
+    return { ok: true };
   },
   async remove(msg) {
     await withLib((lib) => {
@@ -617,8 +727,9 @@ const Q = {
   }
 };
 const HIST = {
-  async add(msg) {
+  async add(msg, panel) {
     let h = null;
+    if (await isPrivateTab(panel.targetTabId)) return { ok: true, entry: null };
     await withLib((lib) => { h = addHistory(lib, msg.entry || {}); });
     return { ok: !!h, entry: h };
   },
@@ -630,13 +741,42 @@ const HIST = {
     await withLib((lib) => { lib.history = []; lib.dirty = true; });
     return { ok: true };
   },
+  async label(msg) {
+    await withLib((lib) => {
+      const h = lib.history.find((x) => x.id === msg.id);
+      if (!h) return;
+      h.labels = (Array.isArray(msg.labels) ? msg.labels : []).slice(0, 10).map((t) => String(t).slice(0, 30).trim()).filter(Boolean);
+      lib.dirty = true;
+    });
+    return { ok: true };
+  },
+  async restore(msg) {
+    await withLib((lib) => {
+      for (const raw of (msg.items || []).slice(0, HIST_CAP)) {
+        const h = U.sanitizeHistory(raw);
+        if (h && !lib.history.some((x) => x.id === h.id)) { lib.history.push(h); lib.dirty = true; }
+      }
+      lib.history.sort((a, b) => b.date - a.date);
+    });
+    return { ok: true };
+  },
+  // the SHA-256 of the saved file, worked out when the user picks it
+  async hash(msg) {
+    await withLib((lib) => {
+      const h = lib.history.find((x) => x.id === msg.id);
+      if (!h || !/^[0-9a-f]{64}$/.test(msg.sha256 || "")) return;
+      h.sha256 = msg.sha256;
+      lib.dirty = true;
+    });
+    return { ok: true };
+  },
   // queue a history entry again with its real type (not forced to hls)
   async requeue(msg, panel) {
     let item = null;
     await withLib((lib) => {
       const h = lib.history.find((x) => x.id === msg.id);
       if (!h) return;
-      const it = U.sanitizeQueueItem({ mediaUrl: h.url, masterUrl: h.masterUrl, pageUrl: h.pageUrl, filename: h.filename, type: h.type, host: h.host }, false);
+      const it = U.sanitizeQueueItem({ ...h, mediaUrl: h.url, url: h.masterUrl || h.url }, false);
       if (!it || lib.queue.some((x) => x.mediaUrl === it.mediaUrl && x.status !== "done")) return;
       it.tabId = panel.targetTabId;
       lib.queue.push(it);
@@ -650,8 +790,9 @@ async function exportLibrary() {
   const o = await chrome.storage.local.get([K.queue, K.history]);
   return {
     app: "FetchAll", version: 3, exportedAt: Date.now(),
-    queue: (o[K.queue] || []).map((x) => U.sanitizeQueueItem(x, false)).filter(Boolean),
-    history: (o[K.history] || []).map(U.sanitizeHistory).filter(Boolean)
+    // an exported file gets shared: signed addresses lose their access tokens
+    queue: (o[K.queue] || []).map((x) => U.sanitizeQueueItem(x, false)).filter(Boolean).map(U.stripRecord),
+    history: (o[K.history] || []).map(U.sanitizeHistory).filter(Boolean).map(U.stripRecord)
   };
 }
 async function importLibrary(data) {
@@ -664,7 +805,7 @@ async function importLibrary(data) {
       lib.queue.push(it); q++;
     }
     for (const raw of (Array.isArray(data.history) ? data.history : []).slice(0, HIST_CAP)) {
-      const e = U.sanitizeHistory(raw);
+      const e = U.sanitizeHistory(U.cleanOldName(raw));
       if (!e || lib.history.some((x) => x.id === e.id)) continue;
       lib.history.push(e); h++;
     }
@@ -678,14 +819,17 @@ async function importLibrary(data) {
 async function migrate(startup) {
   await withLib(async (lib) => {
     const o = await chrome.storage.local.get(["fetchall_schema", "fetchall_autostart", "fetchall_batchRunning"]);
-    if (o.fetchall_schema !== 3) {
+    if (o.fetchall_schema !== 4) {
       lib.queue = lib.queue.map((x) => U.sanitizeQueueItem({ ...x, filename: x.filename }, true)).filter(Boolean);
-      lib.history = lib.history.map(U.sanitizeHistory).filter(Boolean);
-      await chrome.storage.local.set({ fetchall_schema: 3 });
+      // 4: history keeps file names only, never local folders
+      lib.history = lib.history.map((h) => U.sanitizeHistory(U.cleanOldName(h))).filter(Boolean);
+      await chrome.storage.local.set({ fetchall_schema: 4 });
       await chrome.storage.local.remove(["fetchall_autostart", "fetchall_batchRunning"]);
       lib.dirty = true;
     }
     if (startup) {
+      // what a private window left unfinished does not outlive the browser
+      if (lib.queue.some((i) => i.private)) { lib.queue = lib.queue.filter((i) => !i.private); lib.dirty = true; }
       for (const it of lib.queue) {
         if (it.status === "downloading") { it.status = "queued"; it.owner = null; it.interrupted = true; lib.dirty = true; }
       }
@@ -694,105 +838,45 @@ async function migrate(startup) {
 }
 
 // ======================= fetch text (playlists) =======================
-async function fetchText(url, pageUrl) {
+const TEXT_LIMIT = 8_000_000;
+// The body, or null once it grows past the limit (then the connection is dropped).
+async function boundedText(r) {
+  if (+r.headers.get("content-length") > TEXT_LIMIT) return null;
+  if (!r.body) return (await r.text()).slice(0, TEXT_LIMIT);
+  const reader = r.body.getReader(), decoder = new TextDecoder();
+  let text = "", bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.length;
+    if (bytes > TEXT_LIMIT) { reader.cancel().catch(() => {}); return null; }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+// auto: a look the user did not click for. The address comes from the page either way.
+async function fetchText(url, pageUrl, auto) {
   if (!U.isHttp(url)) return { ok: false, error: "bad url" };
-  const fwd = {};
-  for (const [n, v] of findHeaders(url) || []) if (!FETCH_FORBIDDEN.test(n) && !(n in fwd)) fwd[n] = v;
-  const base = { headers: fwd, referrer: U.isHttp(pageUrl) ? pageUrl : undefined, referrerPolicy: "strict-origin-when-cross-origin", cache: "no-store" };
+  if (U.leaksInward(url, pageUrl)) return { ok: false, refused: true, error: "refused: a public page pointed at an address on this computer or local network" };
+  const base = { referrer: U.isHttp(pageUrl) ? pageUrl : undefined, referrerPolicy: "strict-origin-when-cross-origin", cache: "no-store" };
+  // cookies only for the site the page itself belongs to, and only on a click
+  const mayRetry = !auto && U.sameSite(url, pageUrl);
   let r;
   try { r = await fetch(url, { ...base, credentials: "omit" }); }
   catch (e) {
+    if (!mayRetry) return { ok: false, error: String(e && e.message || e) };
     try { r = await fetch(url, { ...base, credentials: "include" }); } catch { return { ok: false, error: String(e && e.message || e) }; }
   }
-  if (r.status === 401 || r.status === 403) {
+  if (mayRetry && (r.status === 401 || r.status === 403)) {
     try { const r2 = await fetch(url, { ...base, credentials: "include" }); if (r2.ok || r2.status !== r.status) r = r2; } catch {}
   }
   if (!r.ok) return { ok: false, status: r.status, error: "HTTP " + r.status };
-  const len = +r.headers.get("content-length") || 0;
-  if (len > 8_000_000) return { ok: false, error: "response too large for a playlist" };
-  const text = await r.text();
-  return { ok: true, text: text.slice(0, 8_000_000), finalUrl: r.url || url, contentType: r.headers.get("content-type") || "" };
+  const text = await boundedText(r);
+  if (text === null) return { ok: false, error: "response too large for a playlist" };
+  return { ok: true, text, finalUrl: r.url || url, contentType: r.headers.get("content-type") || "" };
 }
 
 // ======================= page files + page saving =======================
-// Runs inside each frame (injected on demand; nothing persistent).
-function collectPageFiles() {
-  const out = [];
-  const seen = new Set();
-  const abs = (u) => { try { return new URL(u, location.href).href; } catch { return ""; } };
-  const push = (url, hint, extra) => {
-    url = abs(url);
-    if (!url || seen.has(url) || !/^(https?:|data:image\/)/i.test(url)) return;
-    if (url.startsWith("data:") && url.length > 3_000_000) return;
-    seen.add(url);
-    out.push({ url, hint, ...extra });
-  };
-  for (const img of document.images) {
-    const best = img.currentSrc || img.src;
-    if (best) push(best, "image", { w: img.naturalWidth || 0, h: img.naturalHeight || 0, alt: (img.alt || "").slice(0, 120) });
-    if (img.srcset) {
-      // largest candidate in srcset
-      let top = null, topW = 0;
-      for (const part of img.srcset.split(",")) {
-        const [u, d] = part.trim().split(/\s+/);
-        const w = parseFloat(d) || 1;
-        if (u && w > topW) { top = u; topW = w; }
-      }
-      if (top) push(top, "image", { alt: (img.alt || "").slice(0, 120) });
-    }
-  }
-  for (const s of document.querySelectorAll("picture source[srcset]")) {
-    const u = s.srcset.split(",").pop().trim().split(/\s+/)[0];
-    if (u) push(u, "image", {});
-  }
-  for (const m of document.querySelectorAll("video, audio")) {
-    const src = m.currentSrc || m.src;
-    if (src && !src.startsWith("blob:")) push(src, m.tagName === "AUDIO" ? "audio" : "video", {});
-    for (const s of m.querySelectorAll("source[src]")) push(s.src, m.tagName === "AUDIO" ? "audio" : "video", {});
-    if (m.poster) push(m.poster, "image", { alt: "poster" });
-  }
-  for (const a of document.querySelectorAll("a[href]")) {
-    const t = (a.textContent || a.title || "").trim().replace(/\s+/g, " ").slice(0, 120);
-    push(a.href, "", { text: t, download: a.hasAttribute("download") });
-  }
-  for (const m of document.querySelectorAll('meta[property="og:image"], meta[name="twitter:image"], link[rel~="icon"]')) {
-    push(m.content || m.href, "image", { alt: m.getAttribute("property") || m.rel || "" });
-  }
-  // CSS background images of large elements only (cheap pass)
-  let n = 0;
-  for (const el of document.querySelectorAll("div, section, header, a, span, figure")) {
-    if (n++ > 3000) break;
-    const r = el.getBoundingClientRect();
-    if (r.width < 120 || r.height < 80) continue;
-    const bg = getComputedStyle(el).backgroundImage;
-    const m = bg && bg.match(/url\(["']?([^"')]+)["']?\)/);
-    if (m) push(m[1], "image", { alt: "background" });
-  }
-  return { frameUrl: location.href, title: document.title, items: out.slice(0, 3000) };
-}
-async function scanFiles(tabId) {
-  let res = [];
-  try {
-    res = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: collectPageFiles });
-  } catch (e) { return { ok: false, error: "This page cannot be scanned (" + String(e.message || e).slice(0, 80) + ")" }; }
-  const seen = new Set();
-  const items = [];
-  let title = "";
-  for (const r of res) {
-    if (!r || !r.result) continue;
-    if (r.frameId === 0) title = r.result.title;
-    for (const it of r.result.items) {
-      if (seen.has(it.url)) continue;
-      seen.add(it.url);
-      const kind = U.kindOf(it.url, it.hint);
-      let name = "";
-      if (it.url.startsWith("data:")) name = "image-" + items.length;
-      else { try { name = decodeURIComponent(U.pathOf(it.url).split("/").pop() || ""); } catch { name = U.pathOf(it.url).split("/").pop(); } }
-      items.push({ url: it.url, kind, name: (name || U.hostOf(it.url) || "file").slice(0, 150), w: it.w || 0, h: it.h || 0, alt: it.alt || it.text || "", frameUrl: r.result.frameUrl, download: !!it.download });
-    }
-  }
-  return { ok: true, title, items };
-}
+// [extras] file collection lives in page/collect.js and extras-bg.js
 function extFromMime(m) {
   return ({ "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg", "image/avif": "avif" })[String(m).toLowerCase()] || "";
 }
@@ -815,6 +899,20 @@ async function downloadFiles(items, sub) {
     } catch (e) { errors.push(name + ": " + String(e.message || e).slice(0, 80)); }
   }
   return { ok: true, ids, errors };
+}
+// A "picture" saved from the right-click menu that is really something else gets a warning.
+async function checkImage(url, name, pageUrl) {
+  if (!U.isHttp(url) || U.leaksInward(url, pageUrl)) return;
+  try {
+    const r = await fetch(url, { credentials: "omit", headers: { Range: "bytes=0-1023" }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return;
+    const reader = r.body.getReader();
+    const { value } = await reader.read();
+    reader.cancel().catch(() => {});
+    const head = (value || new Uint8Array()).subarray(0, 1024);
+    const why = self.FA.formats.mismatch(name, head);
+    if (why) notify("FetchAll", `Check the saved file ${name}: it ${why}.`);
+  } catch {}
 }
 async function savePage(tabId) {
   if (!chrome.pageCapture) return { ok: false, error: "page saving is not supported in this browser" };
@@ -840,7 +938,8 @@ async function savePage(tabId) {
     const stem = U.applyTemplate(s.template, { title: U.cleanTitle(tab.title || U.hostOf(tab.url)), host: U.hostOf(tab.url), date: new Date().toISOString().slice(0, 10) });
     const filename = U.savePath(s.saveFolder, stem, "mhtml");
     const id = await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false });
-    await withLib((lib) => addHistory(lib, { url: tab.url, pageUrl: tab.url, filename, type: "file", host: U.hostOf(tab.url), size: bytes.length, via: "page (MHTML)", status: "done", downloadId: id }));
+    // a private window leaves no history, as everywhere else
+    if (!tab.incognito) await withLib((lib) => addHistory(lib, { url: tab.url, pageUrl: tab.url, filename, type: "file", host: U.hostOf(tab.url), size: bytes.length, via: "page (MHTML)", status: "done", downloadId: id }));
     return { ok: true, downloadId: id, filename, size: bytes.length };
   } catch (e) { return { ok: false, error: String(e.message || e).slice(0, 160) }; }
 }
@@ -867,15 +966,21 @@ async function openStandalone(targetTabId, mode) {
 chrome.action.onClicked.addListener((tab) => { if (tab && tab.id >= 0) sendPanel(tab.id, "toggle"); });
 if (chrome.commands && chrome.commands.onCommand) {
   chrome.commands.onCommand.addListener(async (cmd, tab) => {
-    if (cmd !== "toggle-panel") return;
+    if (cmd !== "toggle-panel" && cmd !== "save-main") return;
     if (!tab) { try { [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); } catch {} }
-    if (tab && tab.id >= 0) sendPanel(tab.id, "toggle");
+    if (!tab || tab.id < 0) return;
+    if (cmd === "save-main") saveMain(tab.id);
+    else sendPanel(tab.id, "toggle");
   });
 }
 
 // ======================= context menus =======================
+let noteSeq = 0;
 function notify(title, message) {
-  try { chrome.notifications.create("fa-" + Date.now(), { type: "basic", iconUrl: "icons/icon48.png", title, message: String(message).slice(0, 250) }); } catch {}
+  try {
+    const p = chrome.notifications.create("fa-" + Date.now() + "-" + ++noteSeq, { type: "basic", iconUrl: "icons/icon48.png", title, message: String(message).slice(0, 250) });
+    if (p && p.catch) p.catch(() => {});
+  } catch {}
 }
 function setupMenus() {
   chrome.contextMenus.removeAll(() => {
@@ -884,29 +989,188 @@ function setupMenus() {
     mk({ id: "fa-queue", title: "Add to FetchAll queue", contexts: ["video", "audio", "link"] });
     mk({ id: "fa-img", title: "Save image with FetchAll", contexts: ["image"] });
     mk({ id: "fa-queue-page", title: "Queue all videos on this page", contexts: ["page", "video"] });
-    mk({ id: "fa-files", title: "Grab images, files and links on this page", contexts: ["page"] });
-    mk({ id: "fa-savepage", title: "Save this page (MHTML)", contexts: ["page"] });
+    mk({ id: "fa-files", title: "Images, files and links on this page", contexts: ["page"] });
+    mk({ id: "fa-seltext", title: "Save the selected text with FetchAll", contexts: ["selection"] });
+    if (chrome.pageCapture) mk({ id: "fa-savepage", title: "Save this page as one file (MHTML)", contexts: ["page"] });
+    self.FA.extrasBg.setupMenus(); // [extras]
   });
 }
-chrome.runtime.onInstalled.addListener(() => { setupMenus(); migrate(false); });
-chrome.runtime.onStartup.addListener(() => { setupMenus(); migrate(true); sweepRules(); });
+chrome.runtime.onInstalled.addListener((d) => {
+  setupMenus(); migrate(false);
+  if (d.reason === "install") chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") }).catch(() => {});
+});
+chrome.runtime.onStartup.addListener(async () => {
+  setupMenus(); sweepRules();
+  await migrate(true);
+  await ready();
+  // "clear at next start": closing the browser gives no reliable moment
+  if (prefs.clearOnStart) {
+    await HIST.clear();
+    await Q.clear({ which: "done" });
+    await chrome.storage.local.remove(["fetchall_log"]);
+  }
+});
+// ---------- one key: save the main video the usual way ----------
+// the selected text as a .txt file, with where it came from
+async function saveSelection(tab, info) {
+  let text = "";
+  // the content script keeps the line breaks the menu's own copy loses
+  try { text = ((await chrome.tabs.sendMessage(tab.id, { kind: "fa-player", op: "selection" }, { frameId: info.frameId || 0 })) || {}).text || ""; } catch {}
+  text = (text || info.selectionText || "").slice(0, 400000);
+  if (!text.trim()) return;
+  const body = text + "\n\n" + U.stripTokens(info.pageUrl || tab.url || "") + "\n";
+  const url = typeof URL.createObjectURL === "function" ? URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" })) : "data:text/plain;charset=utf-8," + encodeURIComponent(body);
+  const folder = U.safeFolder(prefs.saveFolder);
+  try { await chrome.downloads.download({ url, filename: (folder ? folder + "/" : "") + U.safeName((tab.title || "page") + " selection", 120) + ".txt", saveAs: false, conflictAction: "uniquify" }); }
+  catch (e) { notify("FetchAll", "The selection was not saved: " + e.message); }
+}
+async function saveMain(tabId) {
+  await ready();
+  const e = tabs.get(tabId);
+  const live = e && !offReason(tabId) ? visibleVideos(e).filter((v) => !v.stale) : [];
+  // a short clip looks like an advert, but when it is all there is, it is the video
+  const real = live.filter((v) => !W.looksLikeAd(v)), vids = real.length ? real : live;
+  const score = (v) => (v.childUrls && v.childUrls.length ? 4 : v.type === "hls" || v.type === "dash" ? 3 : 1);
+  const v = vids.sort((a, b) => score(b) - score(a) || (b.duration || 0) - (a.duration || 0) || (b.size || 0) - (a.size || 0))[0];
+  if (!v) {
+    const off = offReason(tabId);
+    notify("FetchAll", off === "click" ? "Click-to-scan is on: open the FetchAll panel on this page, reload it, then try again." : off ? "FetchAll is switched off for this site (see Settings in the panel)." : "No video found on this page yet. Press Play, then try again.");
+    return sendPanel(tabId, "show");
+  }
+  await Q.add({ items: [{ mediaUrl: v.url, type: v.type, pageUrl: v.pageUrl || (e.frames && e.frames[v.frameId]) || e.page.url, filename: v.title || e.page.title || U.nameFromUrl(v.url), duration: v.duration, poster: v.poster, frameId: v.frameId }], tabId, autostart: true }, null);
+  return sendPanel(tabId, "show");
+}
+
+// ---------- address bar: type "fa", space, paste a link ----------
+if (chrome.omnibox) {
+  chrome.omnibox.onInputEntered.addListener(async (text) => {
+    const url = String(text).trim();
+    let tab = null;
+    try { [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); } catch {}
+    if (!U.isHttp(url)) return notify("FetchAll", "Type a full link starting with http after fa.");
+    await ready();
+    // the same look as the right-click menu: a web page is not a download
+    const p = await probeLink(url);
+    if (!p.type) return notify("FetchAll", p.html ? "That link is a web page, not a media file. Open it and use FetchAll there." : "Could not tell what that link is.");
+    await Q.add({ items: [{ mediaUrl: url, type: p.type, filename: U.nameFromUrl(url) }], tabId: tab ? tab.id : null }, null);
+    if (tab) sendPanel(tab.id, "queue");
+  });
+}
+
+// ---------- podcast feeds the user chose to follow ----------
+const FEEDS = "fetchall_feeds";
+const FEED_BATCH = 20;
+// A check takes minutes while the panel can follow and unfollow: each result is
+// merged into the list as it is now, never written over it.
+async function updateFeed(url, change) {
+  const list = (await chrome.storage.local.get(FEEDS))[FEEDS] || [];
+  const f = list.find((x) => x.url === url);
+  if (!f) return null;
+  change(f);
+  await chrome.storage.local.set({ [FEEDS]: list });
+  return f;
+}
+let checking = null;
+function checkFeeds() {
+  return checking || (checking = checkAllFeeds().finally(() => { checking = null; }));
+}
+async function checkAllFeeds() {
+  const list = (await chrome.storage.local.get(FEEDS))[FEEDS] || [];
+  for (const { url } of list.slice(0, W.FEED_CAP)) {
+    let body = null, why = "";
+    try {
+      const r = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(20000) });
+      body = r.ok ? await boundedText(r) : null;
+      if (!body) why = r.ok ? "the feed is empty or too large" : "the server answered " + r.status;
+    } catch (e) { why = String((e && e.message) || e).slice(0, 80); }
+    const items = body ? W.feedItems(body).filter((i) => U.isHttp(i.url) && !U.leaksInward(i.url, url)) : [];
+    if (body && !items.length && !/<(rss|feed|channel)[\s>]/i.test(body)) why = "this address no longer holds a feed";
+    let fresh = [];
+    const f = await updateFeed(url, (f) => {
+      f.checked = Date.now();
+      f.error = why;
+      f.fails = why ? (f.fails || 0) + 1 : 0;
+      const unseen = items.filter((i) => !(f.seen || []).includes(U.stripTokens(i.url)));
+      // a few at a time; the rest stay unseen and come with the next check
+      fresh = unseen.slice(0, FEED_BATCH);
+      f.waiting = unseen.length - fresh.length;
+      f.seen = [...new Set(fresh.map((i) => U.stripTokens(i.url)).concat(f.seen || []))].slice(0, 600);
+    });
+    if (!f) continue;
+    if (f.fails === 3) notify("FetchAll", `The feed ${f.title} could not be read three times in a row: ${f.error}.`);
+    if (!fresh.length) continue;
+    if (f.queue) await Q.add({ items: fresh.map((i) => ({ mediaUrl: i.url, type: "audio", filename: i.title || U.nameFromUrl(i.url), pageUrl: f.url, tags: { title: i.title, album: f.title } })) }, null);
+    notify("FetchAll", `${fresh.length} new episode(s) of ${f.title}${f.queue ? " added to the queue" : ""}${f.waiting ? `, ${f.waiting} more at the next check` : ""}.`);
+  }
+}
+if (chrome.alarms) {
+  chrome.alarms.onAlarm.addListener((a) => { if (a.name === "fa-feeds") checkFeeds(); });
+  // the alarm exists only while at least one feed is followed
+  const arm = async () => {
+    const list = (await chrome.storage.local.get(FEEDS))[FEEDS] || [];
+    if (!list.length) return chrome.alarms.clear("fa-feeds");
+    if (!(await chrome.alarms.get("fa-feeds"))) chrome.alarms.create("fa-feeds", { delayInMinutes: 5, periodInMinutes: 360 });
+  };
+  chrome.storage.onChanged.addListener((chg, area) => { if (area === "local" && chg[FEEDS]) arm(); });
+  chrome.runtime.onStartup.addListener(arm);
+}
+
+// ---------- new versions: only when you ask, or after you switch it on ----------
+const UPDATE_API = "https://api.github.com/repos/5arpy/FetchAll/releases/latest";
+async function checkUpdate() {
+  const current = chrome.runtime.getManifest().version;
+  try {
+    const r = await fetch(UPDATE_API, { credentials: "omit", cache: "no-store", headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(15000) });
+    if (r.status === 404) return { ok: true, current, latest: "", newer: false };
+    if (!r.ok) return { ok: false, current, error: "github.com answered " + r.status };
+    // only the version number is taken from the answer; the page to open is fixed
+    const latest = U.releaseVersion(JSON.parse((await boundedText(r)) || "{}").tag_name);
+    return { ok: true, current, latest, newer: U.newerVersion(latest, current) };
+  } catch (e) { return { ok: false, current, error: String((e && e.message) || e).slice(0, 100) }; }
+}
+if (chrome.alarms) {
+  const armUpdate = async () => {
+    await ready();
+    const on = U.sanitizeSettings((await chrome.storage.local.get(K.settings))[K.settings]).checkUpdates;
+    if (!on) return chrome.alarms.clear("fa-update");
+    if (!(await chrome.alarms.get("fa-update"))) chrome.alarms.create("fa-update", { delayInMinutes: 1, periodInMinutes: 1440 });
+  };
+  chrome.alarms.onAlarm.addListener(async (a) => {
+    if (a.name !== "fa-update") return;
+    const u = await checkUpdate();
+    if (!u.newer) return;
+    const told = (await chrome.storage.local.get("fetchall_update_told")).fetchall_update_told;
+    if (told === u.latest) return;
+    await chrome.storage.local.set({ fetchall_update_told: u.latest });
+    notify("FetchAll", `Version ${u.latest} is out (you have ${u.current}). See More, About, in the panel.`);
+  });
+  chrome.storage.onChanged.addListener((chg, area) => { if (area === "local" && chg[K.settings]) armUpdate(); });
+  chrome.runtime.onStartup.addListener(armUpdate);
+}
 
 // What is behind a link? Only the URL the user right-clicked is contacted.
-async function probeLink(url) {
+async function probeLink(url, pageUrl) {
   const c = U.classify(url, "");
   if (c.type) return { type: c.type };
   const k = U.kindOf(url);
   if (k === "document" || k === "archive" || k === "image") return { type: "file" };
+  // a public page's link into the local network is not looked at
+  if (U.leaksInward(url, pageUrl)) return { type: null };
   try {
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), 6000);
-    const r = await fetch(url, { method: "HEAD", credentials: "include", signal: ctl.signal });
+    let r = await fetch(url, { method: "HEAD", credentials: "omit", signal: ctl.signal });
+    // some servers refuse HEAD: ask for the first byte instead
+    if (r.status === 405 || r.status === 501) r = await fetch(url, { headers: { Range: "bytes=0-0" }, credentials: "omit", signal: ctl.signal });
     clearTimeout(t);
     const ct = (r.headers.get("content-type") || "").toLowerCase();
+    if (r.body) r.body.cancel().catch(() => {});
     const cd = r.headers.get("content-disposition") || "";
     const c2 = U.classify(url, ct);
     if (c2.type) return { type: c2.type };
-    if (/attachment/i.test(cd) || (ct && !ct.startsWith("text/html") && !ct.startsWith("application/xhtml"))) return { type: "file" };
+    // behind a sign-in the look without cookies fails: let the download itself decide
+    if (!r.ok) return { type: "file" };
+    if (/attachment/i.test(cd) || (!ct.startsWith("text/html") && !ct.startsWith("application/xhtml"))) return { type: "file" };
     return { type: null, html: true };
   } catch { return { type: null }; }
 }
@@ -921,29 +1185,35 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       return sendPanel(tabId, "show");
     }
     if (!U.isHttp(url)) return notify("FetchAll", "Nothing downloadable at that spot.");
-    const p = await probeLink(url);
+    const p = await probeLink(url, info.pageUrl || tab.url);
     if (!p.type) return notify("FetchAll", p.html ? "That link is a web page, not a media file. Open it and use FetchAll there." : "Could not tell what that link is.");
     const e = tabs.get(tabId);
+    // a program is only queued, never started by itself: you decide in the queue
+    const program = W.PROGRAM_EXT.test((U.pathOf(url).split("/").pop().split(".").pop()) || "");
+    if (program) notify("FetchAll", "That link is a program or script and can run code on your computer. It is in the queue: download it only if you trust the site.");
     await Q.add({
       items: [{ mediaUrl: url, url, type: p.type, pageUrl: (e && e.page.url) || tab.url, filename: U.nameFromUrl(url), host: U.hostOf(tab.url || url) }],
-      autostart: info.menuItemId === "fa-dl", tabId
+      autostart: info.menuItemId === "fa-dl" && !program, tabId
     }, null);
     return sendPanel(tabId, "show");
   }
   if (info.menuItemId === "fa-img") {
-    const r = await downloadFiles([{ url, name: U.pathOf(url).split("/").pop() }], "");
+    const name = U.pathOf(url).split("/").pop();
+    const r = await downloadFiles([{ url, name }], "");
     if (r.errors.length) notify("FetchAll", r.errors[0]);
+    else checkImage(url, name, info.pageUrl || tab.url);
     return;
   }
   if (info.menuItemId === "fa-queue-page") {
     const e = tabs.get(tabId);
     const vids = e ? visibleVideos(e) : [];
     if (vids.length) {
-      await Q.add({ items: vids.map((v) => ({ mediaUrl: v.url, type: v.type, pageUrl: v.pageUrl || e.page.url || tab.url, filename: v.title || e.page.title || U.nameFromUrl(v.url), duration: v.duration, poster: v.poster, frameId: v.frameId })), tabId }, null);
+      await Q.add({ items: vids.map((v) => ({ mediaUrl: v.url, type: v.type, pageUrl: v.pageUrl || (e.frames && e.frames[v.frameId]) || e.page.url || tab.url, filename: v.title || e.page.title || U.nameFromUrl(v.url), duration: v.duration, poster: v.poster, frameId: v.frameId })), tabId }, null);
     }
     return sendPanel(tabId, "show");
   }
   if (info.menuItemId === "fa-files") return sendPanel(tabId, "files");
+  if (info.menuItemId === "fa-seltext") return saveSelection(tab, info);
   if (info.menuItemId === "fa-savepage") {
     const r = await savePage(tabId);
     notify("FetchAll", r.ok ? "Page saved: " + r.filename : "Page not saved: " + r.error);
@@ -972,8 +1242,13 @@ async function handle(msg, sender) {
   switch (msg.kind) {
     case "get-videos": {
       const e = tabs.get(tabId);
-      const vids = e ? visibleVideos(e).sort((a, b) => !!a.stale - !!b.stale || b.lastSeen - a.lastSeen) : [];
-      return { ok: true, tabId, videos: vids, page: e ? e.page : {} };
+      // playlists that list other streams come first: that is the main video
+      const main = (v) => (v.childUrls && v.childUrls.length ? 1 : 0);
+      const vids = e ? visibleVideos(e).sort((a, b) => !!a.stale - !!b.stale || main(b) - main(a) || b.lastSeen - a.lastSeen) : [];
+      const frame = (v) => (v.frameId > 0 && e.frames && e.frames[v.frameId]) || "";
+      const off = offReason(tabId);
+      const hidden = e ? Object.values(e.videos).length - vids.length : 0;
+      return { ok: true, tabId, off, hidden, videos: off ? [] : vids.map(({ children, childUrls, ...v }) => ({ ...v, frameUrl: frame(v), isMaster: !!(childUrls && childUrls.length) })), page: e ? e.page : {} };
     }
     case "remove-video": {
       const e = tabs.get(tabId);
@@ -984,7 +1259,13 @@ async function handle(msg, sender) {
     case "link-variants": {
       const e = tabs.get(tabId);
       if (e && e.videos[msg.masterUrl]) {
-        for (const u of msg.variantUrls || []) if (e.videos[u] && u !== msg.masterUrl) e.videos[u].hiddenBy = msg.masterUrl;
+        const m = e.videos[msg.masterUrl];
+        const web = (list, n) => (Array.isArray(list) ? list : []).filter((u) => U.isHttp(u) && u !== msg.masterUrl).slice(0, n);
+        const urls = web(msg.variantUrls, 100);
+        m.childUrls = urls;
+        // remembered so that streams and pieces requested later are folded too
+        m.children = [...new Set(urls.concat(web(msg.pieceUrls, 1500)).map(address))].slice(0, 800);
+        fold(e);
         for (const k of ["duration", "height", "width"]) if (msg[k]) e.videos[msg.masterUrl][k] = msg[k];
         touchTab(tabId); badge(tabId);
       }
@@ -995,7 +1276,7 @@ async function handle(msg, sender) {
       try { await chrome.tabs.sendMessage(tabId, { kind: "rescan" }); } catch {}
       return { ok: true };
     }
-    case "fetch-text": return fetchText(msg.url, msg.pageUrl);
+    case "fetch-text": return fetchText(msg.url, msg.pageUrl, !!msg.auto);
     case "dnr-arm": return armRules(String(msg.jobId), panel.id, msg.urls, msg.pageUrl);
     case "dnr-release": await releaseRules(String(msg.jobId)); return { ok: true };
     case "queue-add": return Q.add(msg, panel);
@@ -1006,22 +1287,42 @@ async function handle(msg, sender) {
     case "queue-remove": return Q.remove(msg, panel);
     case "queue-clear": return Q.clear(msg, panel);
     case "queue-retry": return Q.retry(msg, panel);
+    case "queue-move": return Q.move(msg, panel);
+    case "queue-restore": return Q.restore(msg, panel);
+    case "history-label": return HIST.label(msg, panel);
+    case "history-hash": return HIST.hash(msg, panel);
+    case "history-restore": return HIST.restore(msg, panel);
+    case "activity": {
+      if (Number.isFinite(msg.pct)) busyTabs.set(tabId, Math.max(0, Math.min(100, Math.round(msg.pct))));
+      else busyTabs.delete(tabId);
+      badge(tabId);
+      return { ok: true };
+    }
+    case "open-tab": await openStandalone(tabId, String(msg.mode || "show").slice(0, 12)); return { ok: true };
+    case "feeds-check": await checkFeeds(); return { ok: true };
+    case "dev-media": {
+      const e = tabs.get(tabId);
+      return { ok: true, items: e ? Object.values(e.videos).slice(0, 200).map((v) => ({ type: v.type, hidden: !!v.hiddenBy, a: address(v.url) })) : [] };
+    }
     case "history-add": return HIST.add(msg, panel);
     case "history-remove": return HIST.remove(msg, panel);
     case "history-clear": return HIST.clear(msg, panel);
     case "history-requeue": return HIST.requeue(msg, panel);
     case "library-export": return { ok: true, data: await exportLibrary() };
     case "library-import": return importLibrary(msg.data);
+    case "update-check": return checkUpdate();
     case "settings-set": {
       const s = U.sanitizeSettings(msg.settings);
       await chrome.storage.local.set({ [K.settings]: s });
       return { ok: true, settings: s };
     }
-    case "scan-files": return scanFiles(tabId);
+    case "scan-files": return self.FA.extrasBg.scanFiles(tabId); // [extras]
     case "download-files": return downloadFiles(msg.items, msg.subfolder);
     case "save-page": return savePage(tabId);
     case "panel-bye": await panelsGone((p) => p === meta.panels[panel.id]); return { ok: true };
-    default: return { ok: false, error: "unknown kind " + msg.kind };
+    default:
+      if (msg.kind.startsWith("x-")) return self.FA.extrasBg.handle(msg, tabId); // [extras]
+      return { ok: false, error: "unknown kind " + msg.kind };
   }
 }
 async function handleContent(msg, sender) {
@@ -1033,16 +1334,20 @@ async function handleContent(msg, sender) {
   }
   if (msg.kind === "panel-blocked") { if (isTop) await openStandalone(tabId); return { ok: true }; }
   const e = tabEntry(tabId);
-  const best = U.pickBestTitle([msg.ogTitle, msg.h1, msg.title]);
+  const best = U.pickBestTitle([msg.ogTitle, msg.h1, msg.title], U.hostOf(sender.tab.url || msg.url));
   if (isTop) {
     if (best) e.page.title = best.slice(0, 200);
     if (U.isHttp(msg.url)) { e.page.mainUrl = msg.url; if (!e.page.url) e.page.url = msg.url; }
     if (U.isHttp(msg.favicon)) e.page.favicon = msg.favicon;
     if (U.isHttp(msg.ogImage)) e.page.image = msg.ogImage;
   } else {
-    // An embed frame's URL is what hotlink guards expect as Referer;
-    // its title ("File 6752") is junk unless we have nothing else.
-    if (U.isHttp(msg.url) && msg.kind === "content-videos") e.page.url = msg.url;
+    // An embed frame's URL is what hotlink guards expect as Referer, but only for
+    // that frame's own videos; its title ("File 6752") is junk unless we have nothing else.
+    if (U.isHttp(msg.url) && msg.kind === "content-videos") {
+      const frames = e.frames || (e.frames = {});
+      frames[sender.frameId] = String(msg.url).slice(0, 4000);
+      for (const k of Object.keys(frames).slice(0, Math.max(0, Object.keys(frames).length - 30))) delete frames[k];
+    }
     if (!e.page.title && best) e.page.title = best.slice(0, 200);
   }
   if (msg.kind === "content-videos") {

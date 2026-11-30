@@ -5,87 +5,141 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FetchAll</title>
 <link rel="stylesheet" href="popup.css">
+<link rel="stylesheet" href="more.css">
 </head>
 <body>
+<div class="headwrap">
 <header class="top">
   <div class="brand">
     <img src="icons/icon48.png" alt="">
     <div>
       <div class="name">FetchAll</div>
-      <div class="sub" id="subEl">Videos, audio, images and files from this page</div>
+      <div class="sub" id="subEl">Save what is on this page</div>
     </div>
   </div>
   <div class="top-actions">
-    <button id="helpBtn" title="Help" aria-label="Help">?</button>
+    <button id="settingsBtn" aria-expanded="false" aria-controls="settingsPane">Settings</button>
+    <button id="helpBtn" aria-expanded="false" aria-controls="guidePane">Help</button>
   </div>
 </header>
 
 <nav class="tabs" id="tabsEl" role="tablist" aria-label="Views">
-  <button role="tab" data-tab="page" class="on" aria-selected="true">Media</button>
-  <button role="tab" data-tab="files" aria-selected="false">Files</button>
-  <button role="tab" data-tab="queue" aria-selected="false">Queue <span id="qCountEl"></span></button>
-  <button role="tab" data-tab="hist" aria-selected="false">History</button>
+  <button role="tab" data-tab="page" class="on" aria-selected="true" aria-controls="listEl">Videos</button>
+  <button role="tab" data-tab="files" aria-selected="false" aria-controls="listEl">Files</button>
+  <button role="tab" data-tab="queue" aria-selected="false" aria-controls="listEl">Queue <span id="qCountEl"></span></button>
+  <button role="tab" data-tab="hist" aria-selected="false" aria-controls="listEl">History</button>
+  <button role="tab" data-tab="more" aria-selected="false" aria-controls="listEl">More</button>
 </nav>
-<div id="barEl" class="qbar" hidden></div>
-
-<div id="statusEl" class="status" role="status" aria-live="polite">Loading…</div>
-<main id="listEl" class="list"></main>
-
-<div id="previewWrap" class="preview" hidden>
-  <video id="previewVideo" controls></video>
-  <div id="previewNote" class="preview-note" hidden></div>
-  <button id="previewClose">Close preview</button>
 </div>
 
-<footer class="toolbar">
-  <button id="dlAllBtn" class="pill" title="Queue every video on this page and download now">Download all</button>
-  <button id="settingsBtn" title="Settings" aria-label="Settings" aria-expanded="false">⚙</button>
-  <button id="rescanBtn" title="Clear and detect again (fresh links)" aria-label="Rescan">↻</button>
-  <button id="clearBtn" title="Clear this list" aria-label="Clear list">🗑</button>
-</footer>
-
 <section id="settingsPane" class="settings" hidden aria-label="Settings">
-  <label><input type="checkbox" id="optAutoHls"> Read stream qualities automatically</label>
-  <label><input type="checkbox" id="optHideSmall"> Hide clips under
-    <input id="optMinDur" type="number" min="0" style="width:60px"> sec</label>
-  <label>File name template <input id="optTemplate" type="text" style="width:100%"></label>
-  <div class="hint">Variables: {title} {host} {date} {time} {quality}</div>
-  <label>Save to subfolder of Downloads (blank = Downloads)
-    <input id="optSaveFolder" type="text" style="width:100%"></label>
-  <div class="hint">If your browser still opens a "Save as" window, switch off "Ask where to save each file" in the browser's own download settings. Extensions cannot override it.</div>
-  <label>Batch
-    <select id="optBatchMode"><option value="seq">One at a time (safest)</option><option value="par">Parallel</option></select>
-    <input id="optBatchConc" type="number" min="1" max="5" style="width:52px"> at once</label>
-  <label>Default quality
-    <select id="optQualityCap">
-      <option value="0">Best available</option><option value="2160">Up to 2160p</option><option value="1440">Up to 1440p</option>
-      <option value="1080">Up to 1080p</option><option value="720">Up to 720p</option><option value="480">Up to 480p</option><option value="360">Up to 360p</option>
-    </select></label>
-  <label>Clip: only the first <input id="optClipMin" type="number" min="0" max="600" style="width:60px"> minutes (0 = all)</label>
-  <label><input type="checkbox" id="optSaveSubs"> Also save subtitles (.vtt) when offered</label>
-  <label><input type="checkbox" id="optSaveMeta"> Save poster and .nfo info file alongside</label>
-  <div class="row"><button id="settingsReset">Reset to defaults</button><button id="settingsClose">Done</button></div>
+  <details open>
+    <summary>Downloading</summary>
+    <label class="field">Default quality
+      <select id="optQualityCap">
+        <option value="0">Best available</option><option value="2160">Up to 2160p</option><option value="1440">Up to 1440p</option>
+        <option value="1080">Up to 1080p</option><option value="720">Up to 720p</option><option value="480">Up to 480p</option><option value="360">Up to 360p</option>
+      </select></label>
+    <label class="check"><input type="checkbox" id="optSiteQuality"> Remember the quality I pick on each site</label>
+    <label class="field">Folder inside Downloads (empty = Downloads itself)
+      <input id="optSaveFolder" type="text"></label>
+    <div class="hint">If your browser still opens a "Save as" window, switch off "Ask where to save each file" in the browser's download settings. Extensions cannot override it.</div>
+    <label class="field">File name <input id="optTemplate" type="text"></label>
+    <div class="hint">You can use {title} {host} {date} {time} {quality} {season} {episode}</div>
+    <div class="hint" id="templatePreview" aria-live="polite"></div>
+    <label class="field">Folders by type or site, one rule per line
+      <textarea id="optFolderRules" rows="3" placeholder="video = Videos&#10;audio = Music&#10;example.com = Work"></textarea></label>
+    <label class="field">If a file of that name exists
+      <select id="optConflict"><option value="uniquify">Keep both (add a number)</option><option value="overwrite">Replace it (the old file is lost)</option><option value="skip">Do not download it again</option></select></label>
+    <label class="check"><input type="checkbox" id="optSaveSubs"> Also save subtitles when offered</label>
+    <label class="field">Subtitle format
+      <select id="optSubFormat"><option value="vtt">VTT</option><option value="srt">SRT</option><option value="txt">Plain text</option><option value="timed">Text with times</option></select></label>
+    <label class="check"><input type="checkbox" id="optSaveMeta"> Save picture and info files beside each video</label>
+    <label class="field">Save only the first N minutes of streams (0 = all) <input id="optClipMin" type="number" min="0" max="600"></label>
+  </details>
+  <details>
+    <summary>Queue</summary>
+    <label class="field">Queue order <select id="optBatchMode"><option value="seq">One at a time (safest)</option><option value="par">Several at once</option></select></label>
+    <label class="field">How many at once <input id="optBatchConc" type="number" min="1" max="5"></label>
+    <label class="check"><input type="checkbox" id="optOwnTab"> Run downloads in their own tab, so you can leave the page (not recordings, parts or sound only)</label>
+    <label class="field">Speed limit for streams, KB per second (0 = none) <input id="optSpeedLimit" type="number" min="0" max="100000"></label>
+    <div class="hint">Plain files are fetched by the browser itself and cannot be slowed. FetchAll asks one site for at most 6 pieces at a time.</div>
+    <label class="check"><input type="checkbox" id="optNotifyDone"> Tell me when downloads finish</label>
+  </details>
+  <details>
+    <summary>What is listed</summary>
+    <label class="check"><input type="checkbox" id="optSimple"> Simple view: show only the main video</label>
+    <label class="check"><input type="checkbox" id="optAutoHls"> Check stream qualities by itself (turn off and you get the best quality only, with no choice)</label>
+    <label class="check"><input type="checkbox" id="optFoldAds"> Fold away probable adverts and previews</label>
+    <label class="check"><input type="checkbox" id="optHideSmall"> Hide short clips</label>
+    <label class="field">Shortest length to show, seconds <input id="optMinDur" type="number" min="0"></label>
+    <label class="check"><input type="checkbox" id="optClickToScan"> Record nothing until I open the panel on a tab</label>
+    <label class="check"><input type="checkbox" id="optSafeMode"> Safe mode: no scripts act on the page (network detection only; reload pages after changing)</label>
+    <label class="check"><input type="checkbox" id="optBadge"> Show the count on the toolbar button</label>
+    <label class="field">Sites switched off, one per line <textarea id="optOffSites" rows="2"></textarea></label>
+    <label class="field">Banking or health sites switched on again <textarea id="optOnSites" rows="2"></textarea></label>
+    <button id="siteSwitch" type="button" class="wide">Switch off for this site</button>
+  </details>
+  <details>
+    <summary>Look and privacy</summary>
+    <label class="field">Colours <select id="optTheme"><option value="auto">Follow the system</option><option value="dark">Dark</option><option value="light">Light</option><option value="contrast">High contrast</option></select></label>
+    <label class="field">Text size <select id="optTextSize"><option value="100">Normal</option><option value="115">Larger</option><option value="130">Large</option><option value="150">Very large</option></select></label>
+    <label class="check"><input type="checkbox" id="optStripTokens"> Remove access tokens from addresses kept in History</label>
+    <div class="hint">Exported files always have them removed. Private windows leave no history.</div>
+    <label class="check"><input type="checkbox" id="optClearOnStart"> Clear history and the source log when the browser next starts</label>
+    <label class="check"><input type="checkbox" id="optCheckUpdates"> Tell me about new versions</label>
+    <div class="hint">Off by default. When on, the browser asks github.com once a day; nothing is downloaded or installed.</div>
+  </details>
+  <div class="row"><button id="settingsClose" type="button">Done</button><button id="settingsReset" type="button">Reset to defaults</button></div>
 </section>
 
 <section id="guidePane" class="guide" hidden aria-label="Help">
-  <b>No video listed?</b>
-  <ol>
-    <li>Press Play on the page for a few seconds; the list updates by itself.</li>
-    <li>Links expire on many sites: if a download fails, play again and press ↻.</li>
-    <li>DRM and encrypted streams (Netflix, Spotify and similar) are never downloaded.</li>
-    <li>The Files tab lists images, documents and links on this page, and saves the whole page.</li>
-    <li>Drag the bar to move, the corner to resize. Hiding the panel keeps downloads running; leaving the page stops them.</li>
-  </ol>
-  <button id="guideClose">Close</button>
+  <h3>Find</h3>
+  <p>Press Play on the page for a few seconds; the list updates by itself. If it stays empty, reload the page. Video protected with DRM (paid film and music services) is never listed or downloaded.</p>
+  <h3>Choose</h3>
+  <p>The main video is on top. Pick a quality, then Download. <b>More options</b> on a card has subtitles, sound only, saving a part, details and the rest. The Files tab lists images, documents and links (<b>More actions</b> there can find look-alike pictures); the More tab saves the page itself, follows podcast feeds and, under About, checks for a new version if you ask. In History, <b>Check the file</b> notes a saved file's SHA-256 and compares it later.</p>
+  <h3>Download</h3>
+  <p>Keep the page open while a download runs: hiding the panel is fine, leaving the page stops it (the browser asks first). To leave the page, switch on "Run downloads in their own tab" in Settings, or use "Run in its own tab" in the Queue. A live broadcast shows <b>Record</b>; press Stop and save when you have enough.</p>
+  <h3>Problems</h3>
+  <p>Links expire on many sites: if a download fails, play the video again and press Rescan. "Copy diagnostics" on a failed card gives technical details you can read before sharing.</p>
+  <h3>Keys</h3>
+  <p>Alt+Shift+F shows or hides the panel. Alt+Shift+S saves the main video. In the panel: Ctrl+K for commands, arrows on the tabs, Esc to close a pane. Type <b>fa</b> and a space in the address bar, then paste a link to queue it. Change the keys in the browser's extension shortcut settings.</p>
+  <h3>What is ffmpeg?</h3>
+  <p>A free program for people comfortable with a command line. FetchAll never needs it; "Copy ffmpeg command" is there for the few streams the browser cannot save.</p>
+  <button id="guideClose" type="button">Close</button>
 </section>
 
+<div id="barEl" class="qbar" hidden></div>
+<div id="statusEl" class="status" role="status" aria-live="polite">Loading…</div>
+<main id="listEl" class="list" role="tabpanel"></main>
+
+<div class="bottom">
+  <div id="askEl" class="askbox"></div>
+  <footer class="toolbar">
+    <button id="dlAllBtn" class="pill dl" title="Queue every video on this page and download now">Download all</button>
+    <button id="rescanBtn" title="Look for videos again">Rescan</button>
+    <button id="clearBtn" title="Empty this list">Clear</button>
+  </footer>
+</div>
+
 <script src="lib/util.js"></script>
+<script src="lib/words.js"></script>
+<script src="lib/netlog.js"></script>
 <script src="lib/hls.js"></script>
 <script src="lib/mp4.js"></script>
 <script src="lib/dash.js"></script>
+<script src="lib/store.js"></script>
 <script src="vendor/mux.min.js"></script>
 <script src="vendor/hls.light.min.js"></script>
 <script src="lib/engine.js"></script>
+<!-- [extras] Files and More views -->
+<script src="lib/formats.js"></script>
+<script src="panel-common.js"></script>
+<script src="panel-files.js"></script>
+<script src="panel-about.js"></script>
+<script src="panel-more.js"></script>
+<script src="panel-views.js"></script>
+<script src="panel-media.js"></script>
 <script src="popup.js"></script>
 <script src="panel-bridge.js"></script>
 </body>

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Welcome to FetchAll</title>
+<link rel="stylesheet" href="welcome.css">
+</head>
+<body>
+<main>
+  <h1><img src="icons/icon48.png" alt=""> FetchAll is installed</h1>
+  <p>It saves what is on the page you are looking at: videos, audio, subtitles, pictures, files and whole pages. Everything stays on this computer.</p>
+
+  <h2>Three steps</h2>
+  <ol>
+    <li>Open a page with a video and <b>press Play</b> for a few seconds.</li>
+    <li>Press the <b>FetchAll button</b> in the toolbar (pin it from the puzzle-piece menu), or <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>.</li>
+    <li>Press <b>Download</b>. The file goes to your Downloads folder, inside <i>FetchAll</i>.</li>
+  </ol>
+  <p><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> saves the main video of the page in one go. You can change both keys in the browser's extension shortcut settings.</p>
+
+  <h2>Check that saving works</h2>
+  <video src="welcome/test.mp4" controls muted playsinline aria-label="Test video"></video>
+  <p><button id="saveTest" type="button">Save this test video</button> <span id="result" role="status"></span></p>
+  <p class="dim">If a "Save as" window opens, switch off "Ask where to save each file" in the browser's download settings.</p>
+
+  <h2>Why it asks for access to all sites</h2>
+  <p>To notice a video as a page loads it, and to read the page when you use a tool. It sends nothing anywhere except the requests needed for what you ask. Banking and health addresses start switched off, and you can switch any site off in the panel.</p>
+
+  <h2>What it will not do</h2>
+  <p>No DRM or encrypted streams, no way around paywalls, sign-ins, bot checks or rate limits.</p>
+</main>
+<script src="welcome.js"></script>
+</body>
+</html>
