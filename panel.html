@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FetchAll</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="icons/icon48.png" alt="">
+    <div>
+      <div class="name">FetchAll</div>
+      <div class="sub" id="subEl">Videos, audio, images and files from this page</div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="helpBtn" title="Help" aria-label="Help">?</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabsEl" role="tablist" aria-label="Views">
+  <button role="tab" data-tab="page" class="on" aria-selected="true">Media</button>
+  <button role="tab" data-tab="files" aria-selected="false">Files</button>
+  <button role="tab" data-tab="queue" aria-selected="false">Queue <span id="qCountEl"></span></button>
+  <button role="tab" data-tab="hist" aria-selected="false">History</button>
+</nav>
+<div id="barEl" class="qbar" hidden></div>
+
+<div id="statusEl" class="status" role="status" aria-live="polite">Loading…</div>
+<main id="listEl" class="list"></main>
+
+<div id="previewWrap" class="preview" hidden>
+  <video id="previewVideo" controls></video>
+  <div id="previewNote" class="preview-note" hidden></div>
+  <button id="previewClose">Close preview</button>
+</div>
+
+<footer class="toolbar">
+  <button id="dlAllBtn" class="pill" title="Queue every video on this page and download now">Download all</button>
+  <button id="settingsBtn" title="Settings" aria-label="Settings" aria-expanded="false">⚙</button>
+  <button id="rescanBtn" title="Clear and detect again (fresh links)" aria-label="Rescan">↻</button>
+  <button id="clearBtn" title="Clear this list" aria-label="Clear list">🗑</button>
+</footer>
+
+<section id="settingsPane" class="settings" hidden aria-label="Settings">
+  <label><input type="checkbox" id="optAutoHls"> Read stream qualities automatically</label>
+  <label><input type="checkbox" id="optHideSmall"> Hide clips under
+    <input id="optMinDur" type="number" min="0" style="width:60px"> sec</label>
+  <label>File name template <input id="optTemplate" type="text" style="width:100%"></label>
+  <div class="hint">Variables: {title} {host} {date} {time} {quality}</div>
+  <label>Save to subfolder of Downloads (blank = Downloads)
+    <input id="optSaveFolder" type="text" style="width:100%"></label>
+  <div class="hint">If your browser still opens a "Save as" window, switch off "Ask where to save each file" in the browser's own download settings. Extensions cannot override it.</div>
+  <label>Batch
+    <select id="optBatchMode"><option value="seq">One at a time (safest)</option><option value="par">Parallel</option></select>
+    <input id="optBatchConc" type="number" min="1" max="5" style="width:52px"> at once</label>
+  <label>Default quality
+    <select id="optQualityCap">
+      <option value="0">Best available</option><option value="2160">Up to 2160p</option><option value="1440">Up to 1440p</option>
+      <option value="1080">Up to 1080p</option><option value="720">Up to 720p</option><option value="480">Up to 480p</option><option value="360">Up to 360p</option>
+    </select></label>
+  <label>Clip: only the first <input id="optClipMin" type="number" min="0" max="600" style="width:60px"> minutes (0 = all)</label>
+  <label><input type="checkbox" id="optSaveSubs"> Also save subtitles (.vtt) when offered</label>
+  <label><input type="checkbox" id="optSaveMeta"> Save poster and .nfo info file alongside</label>
+  <div class="row"><button id="settingsReset">Reset to defaults</button><button id="settingsClose">Done</button></div>
+</section>
+
+<section id="guidePane" class="guide" hidden aria-label="Help">
+  <b>No video listed?</b>
+  <ol>
+    <li>Press Play on the page for a few seconds; the list updates by itself.</li>
+    <li>Links expire on many sites: if a download fails, play again and press ↻.</li>
+    <li>DRM and encrypted streams (Netflix, Spotify and similar) are never downloaded.</li>
+    <li>The Files tab lists images, documents and links on this page, and saves the whole page.</li>
+    <li>Drag the bar to move, the corner to resize. Hiding the panel keeps downloads running; leaving the page stops them.</li>
+  </ol>
+  <button id="guideClose">Close</button>
+</section>
+
+<script src="lib/util.js"></script>
+<script src="lib/hls.js"></script>
+<script src="lib/mp4.js"></script>
+<script src="lib/dash.js"></script>
+<script src="vendor/mux.min.js"></script>
+<script src="vendor/hls.light.min.js"></script>
+<script src="lib/engine.js"></script>
+<script src="popup.js"></script>
+<script src="panel-bridge.js"></script>
+</body>
+</html>
