@@ -56,6 +56,7 @@
     const blob = new Blob([].concat(parts), { type: type || "text/plain;charset=utf-8" });
     const filename = U.savePath([P().settings.saveFolder, (about && about.folder) || ""].filter(Boolean).join("/"), stem, ext);
     const put = async (b, name) => {
+      if (FA.folder && (await FA.folder.save(name, b))) return;
       const url = URL.createObjectURL(b);
       try { return await chrome.downloads.download({ url, filename: name, saveAs: false, conflictAction: "uniquify" }); }
       finally { setTimeout(() => URL.revokeObjectURL(url), 60000); }

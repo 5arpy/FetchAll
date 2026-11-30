@@ -198,7 +198,7 @@
       node.append(el("dl", { class: "facts" }, rows.filter((r) => r[1]).flatMap(([k, t]) => [el("dt", { text: k }), el("dd", { text: t })])));
       if (p && p.variants && p.variants.length > 1) {
         const cells = (tag, list) => el("tr", {}, list.map((t) => el(tag, { text: t })));
-        node.append(el("table", {}, [cells("th", ["Quality", "Codec", "Bitrate", "Frames/s", "Size"])].concat(p.variants.map((q) => cells("td", [q.w && q.h ? q.w + "×" + q.h : q.label, q.codecs || "-", q.bw ? Math.round(q.bw / 1000) + " kbps" : "-", q.fps ? String(Math.round(q.fps * 100) / 100) : "-", W.sizeRange(U.estBytes(q.bw, p.duration), U.fmtSize) || "-"])))));
+        node.append(el("table", {}, [cells("th", ["Quality", "Codec", "Bitrate", "Frames/s", "Size"])].concat(p.variants.map((q) => cells("td", [q.w && q.h ? q.w + "×" + q.h : q.label, q.codecs || "-", q.bw ? Math.round(q.bw / 1000) + " kbps" : "-", q.fps ? String(Math.round(q.fps * 100) / 100) : "-", q.bytes ? "~" + U.fmtSize(q.bytes) : W.sizeRange(U.estBytes(q.bw, p.duration), U.fmtSize) || "-"])))));
       }
       if (p && p.audio && p.audio.length) node.append(el("div", { class: "hint", text: "Sound tracks: " + p.audio.map((a) => (a.name || a.lang || "sound") + (a.described ? " (audio description)" : "")).join(", ") }));
       const subs = subSources(v);

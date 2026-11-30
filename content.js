@@ -12,6 +12,20 @@
   // ---------- detection ----------
   const meta = (sel) => { const m = document.querySelector(sel); return (m && m.content || "").trim(); };
   let firstNames = null; // the page's names when we first looked
+  let picked = null, marked = null; // the episode switched to, as far as the page shows
+  function noteMarked() {
+    const m = globalThis.FATitle && globalThis.FATitle.activeEpisode(document);
+    if (m && m !== marked) { if (marked !== null) setPicked(m); marked = m; }
+    return m || null;
+  }
+  // click: the videos already listed keep their names from this moment on.
+  // frame: a player that lists its own episodes tells the page's side.
+  function setPicked(n, click) {
+    if (!n || (n === picked && !click)) return;
+    picked = n;
+    if (!click && isTop) return;
+    try { chrome.runtime.sendMessage({ kind: "episode-picked", ep: n, click: !!click, at: Date.now() }).catch(() => {}); } catch {}
+  }
   function pageInfo() {
     const icon = document.querySelector('link[rel~="icon"]');
     // Only headings on screen count (hidden dialog and carousel headings are not names).
@@ -32,7 +46,8 @@
       h1
     };
     if (isTop && globalThis.FATitle) {
-      const now = { ...names, url: location.href, activeEp: globalThis.FATitle.activeEpisode(document) };
+      const active = noteMarked();
+      const now = { ...names, url: location.href, activeEp: active, picked };
       if (!firstNames) firstNames = now;
       else if (!firstNames.activeEp) firstNames.activeEp = now.activeEp; // lists often load late
       names = globalThis.FATitle.fresh(firstNames, now);
@@ -112,7 +127,23 @@
   // Safe mode leaves the page alone: only the network tells what is on it.
   let safeMode = false;
   const watchPage = () => {
+  noteMarked();
   report(false);
+  // which episode was clicked or chosen, and a title that changes on its own
+  const choose = (ev) => {
+    if (!ev.isTrusted || !globalThis.FATitle) return;
+    const n = globalThis.FATitle.pickedEpisode(ev.target);
+    if (!n) return;
+    setPicked(n, true);
+    if (isTop) { sendPageInfo(); setTimeout(sendPageInfo, 1500); }
+  };
+  document.addEventListener("click", choose, true);
+  document.addEventListener("change", choose, true);
+  if (!isTop) setInterval(noteMarked, 2000);
+  else {
+    const head = document.querySelector("title");
+    if (head) new MutationObserver(() => sendPageInfo()).observe(head, { childList: true, characterData: true, subtree: true });
+  }
   for (const ev of ["play", "loadedmetadata", "durationchange", "emptied"]) document.addEventListener(ev, soon, true);
   try {
     new MutationObserver((muts) => {

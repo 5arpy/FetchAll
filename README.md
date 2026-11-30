@@ -11,7 +11,14 @@ It works on your computer: no accounts, no ads, no tracking, no paid tiers.
 
 To update, replace the folder's files with a new download and press reload on the extensions page.
 
-If your browser asks where to save every file, switch off that option in the browser's download settings.
+## Where files go
+
+Files go to your Downloads folder, inside `FetchAll`.
+
+If your browser asks where to save every file, press **Choose folder** in the FetchAll panel (also in Settings). FetchAll then writes straight into that folder and nothing is asked.
+Chrome does not accept Downloads itself, so pick or make a folder inside it, and choose **Allow on every visit** if asked.
+For files saved this way, History has no **Open** or **Show in folder**, and the page has to stay open until the download finishes.
+Program files still go through the browser. Firefox has no folder choice: there, switch off the asking in its download settings.
 
 ## Use
 
@@ -19,7 +26,7 @@ Click the toolbar icon, or press Alt+Shift+F. Help is in the panel.
 
 - **Videos:** videos and audio the page plays, including HLS and plain on-demand DASH: choose quality and sound, save subtitles or a part, record a live HLS stream.
 - **Files:** images, documents, archives and links; find look-alike pictures, pack as ZIP.
-- **Queue:** download later or in batches; pause, reorder, start later.
+- **Queue:** download later or in batches; rename items or number a whole batch under one name; pause, reorder, start later.
 - **History:** what you saved: search, tag, check a file's SHA-256, export and import.
 - **More:** save the page itself (HTML, Markdown, EPUB, PDF, MHTML, WARC, WACZ), text and tables, notes and citations, followed feeds, self-test, privacy.
 
@@ -32,7 +39,7 @@ FetchAll does not copy or store your cookies or sign-in headers, so some streams
 
 ## Privacy
 
-Requests go to the sites that host a page's media: stream lists (to show qualities, can be switched off), what you choose to save, and feeds you follow.
+Requests go to the sites that host a page's media: stream lists and the size of a few stream pieces (to show qualities and sizes, can be switched off), what you choose to save, and feeds you follow.
 A check for a new version is off unless you switch it on or press the button; it asks `api.github.com`.
 
 ## Licence

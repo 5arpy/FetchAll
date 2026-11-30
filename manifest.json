@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "FetchAll",
   "short_name": "FetchAll",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Save videos, audio, images and files from the page you are on. HLS and plain DASH, queue, history. Free, local.",
   "minimum_chrome_version": "121",
   "browser_specific_settings": {
@@ -23,7 +23,7 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["lib/util.js", "lib/words.js", "lib/netlog.js", "lib/formats.js", "extras-bg.js", "background.js"]
+    "scripts": ["lib/util.js", "lib/title.js", "lib/words.js", "lib/netlog.js", "lib/formats.js", "lib/folder.js", "extras-bg.js", "background.js"]
   },
   "content_scripts": [
     {

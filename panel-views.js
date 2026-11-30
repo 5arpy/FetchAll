@@ -66,6 +66,9 @@
         btn("Stop all", "Stop the running and remaining files", async () => { if (await P().ask("Stop all remaining downloads? Finished files are kept.", [["Stop all", true]])) { engine().cancelQueue(); P().render(); } })
       );
     }
+    const toName = queue.filter(renamable);
+    if (toName.length > 1) barEl.append(btn("Name them together", "One name for all waiting items, numbered", () => { naming = naming ? null : {}; P().render(); }));
+    if (naming && toName.length > 1) barEl.append(nameTogether(toName));
     const mode = el("select", { "aria-label": "Queue order", title: "Queue order" }, [el("option", { value: "seq", text: "One at a time" }), el("option", { value: "par", text: "Several at once" })]);
     mode.value = P().settings.batchMode;
     mode.onchange = () => P().saveSettings({ ...P().settings, batchMode: mode.value });
@@ -93,7 +96,7 @@
     }
     if (later) barEl.append(el("span", { class: "qnote-inline", text: `Starts at ${later.at.toTimeString().slice(0, 5)} while this FetchAll panel exists: hiding it is fine, closing its tab or leaving the page cancels it.` }));
     if (queue.some((i) => i.interrupted && i.status === "queued") && !b.running) barEl.append(el("span", { class: "qnote-inline", text: "Some downloads were stopped when the page or browser closed. Download all continues them." }));
-    barEl.append(el("span", { class: "qnote-inline", text: "Saves to Downloads/" + (P().settings.saveFolder ? P().settings.saveFolder + "/" : "") }));
+    barEl.append(el("span", { class: "qnote-inline", text: P().folder ? `Saves into the folder "${P().folder}"` : "Saves to Downloads/" + (P().settings.saveFolder ? P().settings.saveFolder + "/" : "") }));
     say(queue.length ? [`${waiting} waiting`, failed ? `${failed} failed` : "", held ? `${held} paused` : "", `${queue.length} in the list`].filter(Boolean).join(" · ") : "", "", true);
     if (!queue.length) return listEl.replaceChildren(el("div", { class: "empty", text: "The queue is empty. Use + Queue on any video, or Paste a link on the Videos tab." }));
     listEl.replaceChildren(...queue.map(queueCard));
@@ -120,7 +123,7 @@
     const running = engine().batch.running;
     const name = it.filename;
     const main = el("div", { class: "card-main" }, [
-      el("div", { class: "card-title", text: name, title: name }),
+      el("div", { class: "card-title" + (renamable(it) ? " renamable" : ""), text: name, title: renamable(it) ? name + " (click to rename)" : name }),
       el("div", { class: "meta", text: [it.host, it.qualityLabel, it.to || it.from ? `part ${W.shortTime(it.from)}-${it.to ? W.shortTime(it.to) : "end"}` : "", it.result && it.result.size ? U.fmtSize(it.result.size) : ""].filter(Boolean).join(" · ") })
     ]);
     const row = el("div", { class: "row" });
@@ -141,7 +144,10 @@
     if (it.status === "downloading" && mine) row.append(act("Cancel", "Cancel this download", name, () => engine().cancel("q:" + it.id), "mini"));
     if (it.status === "done" && Number.isInteger(it.downloadId)) row.append(act("Show in folder", "Show in folder", name, () => chrome.downloads.show(it.downloadId), "mini"));
     if (it.status === "done") row.append(act("Download again", "Download again", name, () => bg({ kind: "queue-retry", ids: [it.id] }), "mini"));
-    if (idle) rest.append(act("Rename", "Rename before downloading", name, () => renameQueued(it), "mini"));
+    if (idle) {
+      row.append(act("Rename", "Rename before downloading", name, () => renameQueued(it), "mini"));
+      main.querySelector(".card-title").onclick = () => renameQueued(it);
+    }
     if (it.status !== "downloading") row.append(act("Remove", "Remove from queue", name, () => removeItems([it]), "mini"));
     const pct = percent(it, pr);
     const prog = el("div", { class: "prog" + (it.status === "downloading" ? " on" : ""), role: "progressbar", "aria-label": "Progress of " + name, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) }, [el("i", { style: `width:${pct}%` })]);
@@ -157,10 +163,49 @@
       const plain = W.explain("", it.error);
       main.append(el("div", { class: "qnote", text: plain.tryThis }), el("details", { class: "qnote" }, [el("summary", { text: "Details" }), el("span", { text: it.error })]));
     }
+    if (idle && P().queue.some((o) => o.id !== it.id && o.status !== "done" && o.filename.toLowerCase() === it.filename.toLowerCase())) {
+      main.append(el("div", { class: "qnote", text: "Another item in the queue has this name. Rename one, or use \"Name them together\"." }));
+    }
     const notes = it.result ? [it.result.checked, ...(it.result.notes || [])].filter(Boolean) : [];
     if (notes.length) main.append(el("div", { class: "qnote", text: notes.join(" ") }));
     return el("article", { class: "card", "data-id": it.id, "data-key": it.id, "aria-label": name }, [P().thumb(it.poster, it.type, it.duration), main]);
   }
+  const renamable = (it) => it.status === "queued" || it.status === "error";
+
+  // one name for all waiting items, numbered: the batch of episodes case
+  let naming = null; // what has been typed, kept while the list redraws
+  function nameTogether(items) {
+    const guess = { ...U.seriesGuess(items.map((i) => i.filename)), ...naming };
+    const base = el("input", { type: "text", class: "rename-input", value: guess.base, "aria-label": "Name for all of them" });
+    const start = el("input", { type: "number", min: "0", value: String(guess.start), "aria-label": "First number" });
+    const keep = el("input", { type: "checkbox" });
+    keep.checked = guess.keep;
+    const preview = el("div", { class: "hint", "aria-live": "polite" });
+    const make = () => U.seriesNames(items.map((i) => i.filename), { base: base.value, start: Math.max(0, parseInt(start.value, 10) || 0), keep: keep.checked }).map((n) => U.safeName(n));
+    const show = () => {
+      const all = make();
+      start.disabled = keep.checked;
+      preview.textContent = all.slice(0, 3).join(", ") + (all.length > 3 ? ` … ${all[all.length - 1]}` : "");
+    };
+    base.oninput = start.oninput = keep.onchange = () => { naming = { base: base.value, start: start.value, keep: keep.checked }; show(); };
+    const apply = btn("Rename " + items.length, "Give these names", async () => {
+      const all = make();
+      naming = null;
+      for (const [i, it] of items.entries()) await bg({ kind: "queue-update", id: it.id, patch: { filename: all[i] } });
+      say(`Renamed ${items.length} items.`, "good");
+      P().render();
+    }, "dl");
+    const box = el("div", { class: "nameall" }, [
+      el("label", { class: "field" }, [el("span", { text: "Name (put {n} where the number goes, if not at the end)" }), base]),
+      el("label", { class: "field" }, [el("span", { text: "First number" }), start]),
+      el("label", { class: "picklabel" }, [keep, el("span", { text: "Keep the numbers already in the names" })]),
+      preview,
+      el("div", { class: "row" }, [apply, btn("Cancel", "Leave the names", () => { naming = null; P().render(); })])
+    ]);
+    show();
+    return box;
+  }
+
   function renameQueued(it) {
     const titleEl = P().listEl.querySelector(`[data-id="${it.id}"] .card-title`);
     if (!titleEl) return;
@@ -194,7 +239,10 @@
     if (!(await P().ask("The file lists your queue and history with page and media addresses (access tokens are removed). Share it only with people you trust.", [["Export", true]]))) return;
     const r = await bg({ kind: "library-export" });
     if (!r.ok) return say("Export failed: " + r.error, "error");
-    const url = URL.createObjectURL(new Blob([JSON.stringify(r.data, null, 2)], { type: "application/json" }));
+    const file = new Blob([JSON.stringify(r.data, null, 2)], { type: "application/json" });
+    const to = U.savePath(P().settings.saveFolder, "fetchall-library-" + new Date().toISOString().slice(0, 10), "json");
+    if (await FA.folder.save(to, file)) return say("Saved into your folder.");
+    const url = URL.createObjectURL(file);
     chrome.downloads.download({ url, filename: U.savePath(P().settings.saveFolder, "fetchall-library-" + new Date().toISOString().slice(0, 10), "json"), saveAs: false, conflictAction: "uniquify" }).catch((e) => say("The file was not saved: " + e.message, "error")).finally(() => setTimeout(() => URL.revokeObjectURL(url), 5000));
   }
   function importLib() {

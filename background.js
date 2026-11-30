@@ -4,9 +4,10 @@
 // The message API is documented in coord/reports/PKG-1A-interface.md.
 /* global importScripts */
 if (typeof importScripts === "function" && !(self.FA && self.FA.util)) importScripts("lib/util.js", "lib/words.js", "lib/netlog.js");
+if (typeof importScripts === "function" && !(self.FATitle)) importScripts("lib/title.js");
 const U = self.FA.util, W = self.FA.words;
 // [extras] Files and More tools
-if (typeof importScripts === "function") importScripts("lib/formats.js", "extras-bg.js");
+if (typeof importScripts === "function") importScripts("lib/formats.js", "lib/folder.js", "extras-bg.js");
 
 const EXT_ID = chrome.runtime.id;
 const EXT_ORIGIN = new URL(chrome.runtime.getURL("/")).origin;
@@ -124,11 +125,18 @@ function askNames(tabId, e) {
   setTimeout(ask, 300);
   setTimeout(() => { e.asking = false; ask(); }, 3000); // titles often update late
 }
+// the page's name, with the episode a framed player says it is showing
+const nameFor = (e) => (e.frameEp && self.FATitle ? self.FATitle.withEpisode(e.page.title, e.frameEp) : e.page.title);
 // A video keeps the name the page had when it appeared; later episodes do not rename it.
 function bindNames(e) {
   if (!e.page.title) return;
+  const name = nameFor(e), ep = (s) => (self.FATitle ? self.FATitle.epOf(s) : null);
+  const newest = Math.max(0, ...Object.values(e.videos).map((v) => v.firstSeen));
   for (const v of Object.values(e.videos)) {
-    if (!v.stale && (!v.title || Date.now() <= (v.bindUntil || 0))) v.title = e.page.title;
+    if (v.stale || (v.title && Date.now() > (v.bindUntil || 0))) continue;
+    // once a later video appeared, an earlier one never moves to another episode
+    if (v.title && newest > v.firstSeen + 1500 && ep(v.title) !== null && ep(name) !== null && ep(v.title) !== ep(name)) continue;
+    v.title = name;
   }
 }
 
@@ -351,6 +359,7 @@ chrome.webNavigation.onHistoryStateUpdated.addListener(async (d) => {
   }
   if (!e.page.url || e.page.url === e.page.mainUrl) e.page.url = d.url;
   e.page.mainUrl = d.url;
+  delete e.frameEp;
   touchTab(d.tabId);
   // let the page update its title, then ask what is on it now
   setTimeout(() => chrome.tabs.sendMessage(d.tabId, { kind: "rescan" }).catch(() => {}), 1500);
@@ -895,7 +904,12 @@ async function downloadFiles(items, sub) {
     for (let k = 2; used.has(name.toLowerCase()); k++) name = stem + " (" + k + ")" + (ext ? "." + ext : "");
     used.add(name.toLowerCase());
     try {
-      ids.push(await chrome.downloads.download({ url, filename: folder ? folder + "/" + name : name, conflictAction: "uniquify", saveAs: false }));
+      const to = folder ? folder + "/" + name : name;
+      if ((await FA.folder.state()).access === "granted") {
+        const r = await fetch(url, { credentials: "omit", cache: "no-store" }).catch(() => null);
+        if (r && r.ok && r.body && (await FA.folder.save(to, r.body))) { ids.push(-1); continue; }
+      }
+      ids.push(await chrome.downloads.download({ url, filename: to, conflictAction: "uniquify", saveAs: false }));
     } catch (e) { errors.push(name + ": " + String(e.message || e).slice(0, 80)); }
   }
   return { ok: true, ids, errors };
@@ -937,7 +951,8 @@ async function savePage(tabId) {
     const s = U.sanitizeSettings((await chrome.storage.local.get(K.settings))[K.settings]);
     const stem = U.applyTemplate(s.template, { title: U.cleanTitle(tab.title || U.hostOf(tab.url)), host: U.hostOf(tab.url), date: new Date().toISOString().slice(0, 10) });
     const filename = U.savePath(s.saveFolder, stem, "mhtml");
-    const id = await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false });
+    const inFolder = await FA.folder.save(filename, new Blob([bytes], { type: "multipart/related" }));
+    const id = inFolder ? null : await chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false });
     // a private window leaves no history, as everywhere else
     if (!tab.incognito) await withLib((lib) => addHistory(lib, { url: tab.url, pageUrl: tab.url, filename, type: "file", host: U.hostOf(tab.url), size: bytes.length, via: "page (MHTML)", status: "done", downloadId: id }));
     return { ok: true, downloadId: id, filename, size: bytes.length };
@@ -962,6 +977,18 @@ async function openStandalone(targetTabId, mode) {
   let index;
   try { index = (await chrome.tabs.get(targetTabId)).index + 1; } catch {}
   await chrome.tabs.create({ url: chrome.runtime.getURL("panel.html") + "?standalone=1#t=" + token + "&m=" + encodeURIComponent(mode || "show"), index });
+}
+// the folder picker cannot open inside the framed panel, so it has a small window of its own
+async function openFolderPage() {
+  const url = chrome.runtime.getURL("folder.html");
+  const [open] = (await chrome.tabs.query({}).catch(() => [])).filter((t) => t.url === url);
+  if (open) {
+    await chrome.tabs.update(open.id, { active: true }).catch(() => {});
+    if (chrome.windows) await chrome.windows.update(open.windowId, { focused: true }).catch(() => {});
+    return;
+  }
+  if (chrome.windows) await chrome.windows.create({ url, type: "popup", width: 560, height: 520 });
+  else await chrome.tabs.create({ url });
 }
 chrome.action.onClicked.addListener((tab) => { if (tab && tab.id >= 0) sendPanel(tab.id, "toggle"); });
 if (chrome.commands && chrome.commands.onCommand) {
@@ -1021,7 +1048,9 @@ async function saveSelection(tab, info) {
   const body = text + "\n\n" + U.stripTokens(info.pageUrl || tab.url || "") + "\n";
   const url = typeof URL.createObjectURL === "function" ? URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" })) : "data:text/plain;charset=utf-8," + encodeURIComponent(body);
   const folder = U.safeFolder(prefs.saveFolder);
-  try { await chrome.downloads.download({ url, filename: (folder ? folder + "/" : "") + U.safeName((tab.title || "page") + " selection", 120) + ".txt", saveAs: false, conflictAction: "uniquify" }); }
+  const noteName = (folder ? folder + "/" : "") + U.safeName((tab.title || "page") + " selection", 120) + ".txt";
+  if (await FA.folder.save(noteName, new Blob([body], { type: "text/plain;charset=utf-8" }))) return;
+  try { await chrome.downloads.download({ url, filename: noteName, saveAs: false, conflictAction: "uniquify" }); }
   catch (e) { notify("FetchAll", "The selection was not saved: " + e.message); }
 }
 async function saveMain(tabId) {
@@ -1221,7 +1250,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 // ======================= messages =======================
-const CONTENT_KINDS = new Set(["page-info", "content-videos", "panel-token", "panel-blocked"]);
+const CONTENT_KINDS = new Set(["page-info", "content-videos", "panel-token", "panel-blocked", "episode-picked"]);
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.kind !== "string") return;
   if (sender.id !== EXT_ID) return;
@@ -1299,6 +1328,7 @@ async function handle(msg, sender) {
       return { ok: true };
     }
     case "open-tab": await openStandalone(tabId, String(msg.mode || "show").slice(0, 12)); return { ok: true };
+    case "folder-open": await openFolderPage(); return { ok: true };
     case "feeds-check": await checkFeeds(); return { ok: true };
     case "dev-media": {
       const e = tabs.get(tabId);
@@ -1333,9 +1363,20 @@ async function handleContent(msg, sender) {
     return { ok: true, token: await issueToken(tabId, false) };
   }
   if (msg.kind === "panel-blocked") { if (isTop) await openStandalone(tabId); return { ok: true }; }
+  if (msg.kind === "episode-picked") {
+    const e = tabs.get(tabId), n = Number(msg.ep);
+    if (!e || !Number.isInteger(n) || n <= 0 || n >= 10000) return { ok: true };
+    // what was listed before the click belongs to the episode before it
+    if (msg.click) for (const v of Object.values(e.videos)) if (v.firstSeen < (Number(msg.at) || Date.now()) - 300) v.bindUntil = 0;
+    if (!isTop) { e.frameEp = n; askNames(tabId, e); }
+    touchTab(tabId);
+    return { ok: true };
+  }
   const e = tabEntry(tabId);
   const best = U.pickBestTitle([msg.ogTitle, msg.h1, msg.title], U.hostOf(sender.tab.url || msg.url));
   if (isTop) {
+    // the page itself moved to another episode: what a frame said earlier is old
+    if (best && e.frameEp && self.FATitle && self.FATitle.epOf(best) !== self.FATitle.epOf(e.page.title || "")) delete e.frameEp;
     if (best) e.page.title = best.slice(0, 200);
     if (U.isHttp(msg.url)) { e.page.mainUrl = msg.url; if (!e.page.url) e.page.url = msg.url; }
     if (U.isHttp(msg.favicon)) e.page.favicon = msg.favicon;

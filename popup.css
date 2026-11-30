@@ -233,3 +233,12 @@ body.big-text .toolbar{padding:4px 8px;margin-top:4px}
   .file:has(input:checked){outline:3px solid Highlight}
   .prog i{background:Highlight}
 }
+
+/* the one-time offer of a save folder */
+.folderbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;margin:6px 8px;border:1px solid currentColor;border-radius:8px;font-size:12.5px}
+.folderbar span{flex:1 1 180px}
+.folderbar[hidden]{display:none}
+
+/* queue names */
+.card-title.renamable{cursor:text;text-decoration:underline dotted;text-underline-offset:3px}
+.nameall{flex:1 1 100%;display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid currentColor;border-radius:8px}

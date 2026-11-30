@@ -29,7 +29,7 @@
 
   let TAB_ID = null, PANEL_ID = null, STANDALONE = false, PRIVATE = false;
   let SETTINGS = U.sanitizeSettings({});
-  let VIDEOS = [], PAGE = {}, QUEUE = [], HISTORY = [], PROGRESS = {}, SITE_Q = {}, OFF = "", FOLDED = 0, TAB_URL = "";
+  let VIDEOS = [], PAGE = {}, QUEUE = [], HISTORY = [], PROGRESS = {}, SITE_Q = {}, OFF = "", FOLDED = 0, TAB_URL = "", FOLDER = "";
   let VIEW = "page", showAll = false;
   const filter = { text: "", type: "", length: 0 };
   const cards = new Map(); // video url -> {probe, sel, running, prog, error, jobId, res}
@@ -110,7 +110,7 @@
       bg, el, btn, act, copy, say, ask, undoBar, thumb, listEl, barEl, statusEl, askEl, setView, render, jobFor, card, videoTitle, startCard, cards, runBatch, saveSettings, openPlayer,
       tabId: TAB_ID, panelId: PANEL_ID, standalone: STANDALONE,
       get view() { return VIEW; }, get settings() { return SETTINGS; }, get page() { return PAGE; }, get videos() { return VIDEOS; },
-      get engine() { return engine; }, get queue() { return QUEUE; }, get history() { return HISTORY; }, get progress() { return PROGRESS; }, get tabUrl() { return TAB_URL; }
+      get engine() { return engine; }, get queue() { return QUEUE; }, get history() { return HISTORY; }, get progress() { return PROGRESS; }, get tabUrl() { return TAB_URL; }, get folder() { return FOLDER; }
     };
     applyLook();
     wire();
@@ -163,6 +163,10 @@
       say("Cleared. Play the video again to bring items back.");
     };
     $("settingsBtn").onclick = () => togglePane("settingsPane", "settingsBtn");
+    $("folderBtn").onclick = $("folderBarGo").onclick = () => bg({ kind: "folder-open" });
+    $("folderBarNo").onclick = async () => { await chrome.storage.local.set({ fetchall_folder_later: true }); paintFolder(); };
+    window.addEventListener("focus", () => paintFolder());
+    paintFolder();
     $("settingsClose").onclick = () => togglePane("settingsPane", "settingsBtn", true);
     $("settingsReset").onclick = async () => { if (await ask("Reset all settings to their defaults? This includes the save folder, name template, folder rules and the sites you switched off or on.", [["Reset", true]])) { await saveSettings(U.sanitizeSettings({})); fillSettings(); say("Settings reset.", "good"); } };
     $("siteSwitch").onclick = () => switchSite(!OFF);
@@ -179,6 +183,7 @@
     // live updates from every writer
     chrome.storage.onChanged.addListener((chg, area) => {
       if (area === "local") {
+        if (chg.fetchall_folder) paintFolder();
         // the quality shown on a card follows the setting, so draw the cards again
         if (chg.settings) { SETTINGS = U.sanitizeSettings(chg.settings.newValue); applyLook(); fillSettings(); }
         if (chg.fetchall_queue) QUEUE = chg.fetchall_queue.newValue || [];
@@ -226,6 +231,24 @@
     const title = PAGE.title || "Episode 7";
     $("templatePreview").textContent = "Example: " + U.applyTemplate($("optTemplate").value, { ...W.episodeOf(title), title, host: U.hostOf(PAGE.mainUrl || "") || "example.com", date: new Date().toISOString().slice(0, 10), time: new Date().toTimeString().slice(0, 5).replace(":", "-"), quality: "720p" }) + ".mp4";
   }
+  // which folder files go into; one banner until a folder is chosen or put off
+  async function paintFolder() {
+    const F = FA.folder, can = F.canPick();
+    const s = await F.state();
+    FOLDER = s.access === "none" ? "" : s.name;
+    $("folderRow").hidden = !can;
+    $("folderBtn").textContent = s.handle ? "Change the save folder…" : "Choose a folder to save into…";
+    $("folderState").textContent = !s.handle ? "Files written into a chosen folder never open a \"Save as\" window."
+      : s.access === "granted" ? `Saving into the folder "${s.name}". The browser does not ask.` : `The folder "${s.name}" needs one click to allow saving again.`;
+    const later = (await chrome.storage.local.get("fetchall_folder_later")).fetchall_folder_later;
+    const need = can && (s.handle ? s.access !== "granted" : !later);
+    $("folderBar").hidden = !need;
+    if (!need) return;
+    $("folderBarText").textContent = s.handle ? `Allow saving into "${s.name}" again.` : "Does your browser ask \"Save as\" for every file? Choose a folder once and it will not.";
+    $("folderBarGo").textContent = s.handle ? "Allow" : "Choose folder";
+    $("folderBarNo").hidden = !!s.handle;
+  }
+
   function fillSettings() {
     for (const node of document.querySelectorAll("#settingsPane [id^=opt]")) {
       const value = SETTINGS[key(node.id)];
@@ -288,9 +311,12 @@
       const v = todo.shift(), c = card(v.url);
       c.probing = true; probing++; probed++;
       engine.probe(v.url, v.pageUrl || PAGE.url, v.frameId, v.type).then(async (p) => {
+        await refreshVideos(); // the list is folded before the card shows what was read
         c.probe = p; c.probing = false; probing--;
-        await refreshVideos();
+        probeNext();
         if (VIEW === "page") render();
+        // the real sizes arrive a moment later
+        if (await engine.weigh(p, v.pageUrl || PAGE.url, v.frameId) && VIEW === "page") render();
       });
     }
   }
@@ -401,8 +427,19 @@
   }
 
   // What the list shows; Download all uses the same set. A running download stays listed even if the page dropped it.
+  // A stream seen right after another one may be a piece of it: it waits until the
+  // earlier one has been read (a few seconds at most).
+  const HOLD_MS = 6000;
+  let holdTimer = null;
+  function held(v) {
+    if (!SETTINGS.autoHls || (v.type !== "hls" && v.type !== "dash")) return false;
+    const wait = VIDEOS.some((o) => o !== v && (o.type === "hls" || o.type === "dash") && o.frameId === v.frameId && !card(o.url).probe && o.firstSeen <= v.firstSeen && v.firstSeen - o.firstSeen < HOLD_MS && Date.now() - o.firstSeen < HOLD_MS
+      && (o.firstSeen < v.firstSeen || o.url < v.url));
+    if (wait && !holdTimer) holdTimer = setTimeout(() => { holdTimer = null; if (VIEW === "page") render(); }, HOLD_MS);
+    return wait;
+  }
   function visibleVideos() {
-    const vis = VIDEOS.filter((v) => !(SETTINGS.hideSmall && v.duration > 0 && v.duration < SETTINGS.minDur));
+    const vis = VIDEOS.filter((v) => !(SETTINGS.hideSmall && v.duration > 0 && v.duration < SETTINGS.minDur) && !held(v));
     for (const [url, c] of cards) if (c.running && c.v && !vis.some((v) => v.url === url)) vis.push(c.v);
     return vis;
   }
@@ -550,6 +587,7 @@
       U.hostOf(PAGE.mainUrl || v.url),
       variant && variant.h ? "" : v.width ? v.width + "×" + v.height : "",
       v.size && v.type !== "hls" && v.type !== "dash" ? U.fmtSize(v.size) : "",
+      p && p.ok && p.variants.length === 1 && p.variants[0].bytes ? "~" + U.fmtSize(p.variants[0].bytes) : "",
       // the expected size of a stream is shown beside each quality
       p && p.subs.length ? p.subs.length + " subtitle track(s)" : "",
       c.probing ? "checking qualities…" : ""
@@ -574,7 +612,7 @@
     if (p && p.kind === "master" && p.variants.length > 1) {
       const sel = el("select", { class: "qsel", "aria-label": "Quality of " + name });
       for (const q of p.variants) {
-        const est = U.estBytes(q.bw, p.duration);
+        const est = q.bytes || U.estBytes(q.bw, p.duration);
         // two entries of the same height differ in bitrate or codec: say which is which
         const twin = p.variants.some((o) => o !== q && o.label === q.label);
         const detail = twin ? " " + [q.bw ? Math.round(q.bw / 1000) + " kbps" : "", codecName(q.codecs)].filter(Boolean).join(" ") : "";
@@ -752,7 +790,7 @@
     if (!list.length) return say("Nothing here can be downloaded.", "warn");
     const opts = { number: false, playlist: false };
     if (list.length > 1) {
-      const bytes = list.reduce((n, v) => { const p = card(v.url).probe, q = variantOf(p && p.ok ? p : null, card(v.url)); return n + (q ? U.estBytes(q.bw, p.duration) : v.size || 0); }, 0);
+      const bytes = list.reduce((n, v) => { const p = card(v.url).probe, q = variantOf(p && p.ok ? p : null, card(v.url)); return n + (q ? q.bytes || U.estBytes(q.bw, p.duration) : v.size || 0); }, 0);
       const left = chosen.length ? 0 : all.length - list.length;
       const box = (key, text) => { const i = el("input", { type: "checkbox" }); i.onchange = () => { opts[key] = i.checked; }; return el("label", { class: "picklabel" }, [i, el("span", { text })]); };
       const choice = await ask(`Download ${list.length} items${bytes ? " (" + W.sizeRange(bytes, U.fmtSize) + ")" : ""}?${left ? ` ${left} older or advert item(s) are left out.` : ""}`,

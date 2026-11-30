@@ -57,7 +57,9 @@
   // ---------- saving ----------
   async function settings() { return U.sanitizeSettings((await chrome.storage.local.get("settings")).settings); }
   // Firefox refuses data: downloads, Chrome's worker has no blob URLs.
+  // -1: written into the chosen folder, so there is no browser download to watch
   async function downloadBlob(blob, filename) {
+    if (FA.folder && (await FA.folder.save(filename, blob))) return -1;
     let url;
     if (typeof URL.createObjectURL === "function") url = URL.createObjectURL(blob);
     else url = "data:" + (blob.type || "application/octet-stream") + ";base64," + U.bytesToB64(new Uint8Array(await blob.arrayBuffer()));
@@ -82,6 +84,14 @@
   // chrome.downloads.download() can stay silent for good (seen for a file the page is
   // showing). After a while read the bytes ourselves and save those instead.
   async function saveUrl(url, filename) {
+    if (FA.folder && (await FA.folder.state()).access === "granted") {
+      const r = await fetch(url, { credentials: "omit", cache: "no-store" }).catch(() => null);
+      if (r && r.ok && r.body) {
+        // a link that looks like a file may open a web page: name it as one
+        const page = /^(text\/html|application\/xhtml)/i.test(r.headers.get("content-type") || "") && !/\.html?$/i.test(filename);
+        if (await FA.folder.save(page ? filename.replace(/\.[a-z0-9]{1,5}$/i, "") + ".html" : filename, r.body)) return -1;
+      }
+    }
     const original = chrome.downloads.download({ url, filename, conflictAction: "uniquify", saveAs: false });
     let timer;
     const first = await Promise.race([original, new Promise((r) => { timer = setTimeout(r, 15000, null); })]).finally(() => clearTimeout(timer));
@@ -151,7 +161,7 @@
         } else if (url.startsWith("data:") && typeof URL.createObjectURL === "function") id = await downloadBlob(await (await fetch(url)).blob(), path);
         else id = await saveUrl(url, path);
         ids.push(id);
-        if (!convert && !url.startsWith("data:") && !/^html?$/i.test(ext)) started.push({ id, url, path, name, at: ids.length - 1 });
+        if (id !== -1 && !convert && !url.startsWith("data:") && !/^html?$/i.test(ext)) started.push({ id, url, path, name, at: ids.length - 1 });
         if (o.info) {
           const info = { title: String(it.text || it.alt || stem).slice(0, 300), source: url.startsWith("data:") ? "(drawn in the page)" : url, page: String(it.frameUrl || "").slice(0, 2000), alt: String(it.alt || "").slice(0, 300), saved: new Date().toISOString(), licence: String(o.licence || "not declared by the page").slice(0, 300) };
           await downloadBlob(new Blob([JSON.stringify(info, null, 2)], { type: "application/json" }), path + ".json");

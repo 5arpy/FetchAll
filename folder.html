@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FetchAll: save folder</title>
+<link rel="stylesheet" href="welcome.css">
+</head>
+<body>
+<main>
+  <h1>Where should FetchAll save?</h1>
+  <p id="why">Pick a folder once. FetchAll then writes files straight into it, and your browser does not ask "Save as" for them.</p>
+  <p id="now" role="status" aria-live="polite"></p>
+  <p>
+    <button id="allow" type="button" hidden></button>
+    <button id="pick" type="button">Choose folder…</button>
+    <button id="stop" type="button" hidden>Stop using a folder</button>
+  </p>
+  <p>The browser does not let an extension use <b>Downloads</b> itself: pick another folder, or make one inside Downloads (for example <b>Downloads\FetchAll</b>).</p>
+  <p>If the browser asks how long to allow it, choose <b>Allow on every visit</b>.</p>
+</main>
+<script src="lib/folder.js"></script>
+<script src="folder-page.js"></script>
+</body>
+</html>

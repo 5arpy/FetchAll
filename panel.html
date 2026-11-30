@@ -41,9 +41,12 @@
         <option value="1080">Up to 1080p</option><option value="720">Up to 720p</option><option value="480">Up to 480p</option><option value="360">Up to 360p</option>
       </select></label>
     <label class="check"><input type="checkbox" id="optSiteQuality"> Remember the quality I pick on each site</label>
-    <label class="field">Folder inside Downloads (empty = Downloads itself)
+    <div id="folderRow">
+      <div class="row"><button type="button" id="folderBtn">Choose a folder to save into…</button></div>
+      <div class="hint" id="folderState">Files written into a chosen folder never open a "Save as" window.</div>
+    </div>
+    <label class="field">Folder inside Downloads (empty = Downloads itself; used when no folder is chosen above)
       <input id="optSaveFolder" type="text"></label>
-    <div class="hint">If your browser still opens a "Save as" window, switch off "Ask where to save each file" in the browser's download settings. Extensions cannot override it.</div>
     <label class="field">File name <input id="optTemplate" type="text"></label>
     <div class="hint">You can use {title} {host} {date} {time} {quality} {season} {episode}</div>
     <div class="hint" id="templatePreview" aria-live="polite"></div>
@@ -98,6 +101,8 @@
   <p>Press Play on the page for a few seconds; the list updates by itself. If it stays empty, reload the page. Video protected with DRM (paid film and music services) is never listed or downloaded.</p>
   <h3>Choose</h3>
   <p>The main video is on top. Pick a quality, then Download. <b>More options</b> on a card has subtitles, sound only, saving a part, details and the rest. The Files tab lists images, documents and links (<b>More actions</b> there can find look-alike pictures); the More tab saves the page itself, follows podcast feeds and, under About, checks for a new version if you ask. In History, <b>Check the file</b> notes a saved file's SHA-256 and compares it later.</p>
+  <h3>No "Save as" windows</h3>
+  <p>In Settings, choose a folder to save into. FetchAll then writes files straight into it, even if your browser is set to ask where to save. In the Queue, <b>Name them together</b> numbers a batch, and a click on a name changes it.</p>
   <h3>Download</h3>
   <p>Keep the page open while a download runs: hiding the panel is fine, leaving the page stops it (the browser asks first). To leave the page, switch on "Run downloads in their own tab" in Settings, or use "Run in its own tab" in the Queue. A live broadcast shows <b>Record</b>; press Stop and save when you have enough.</p>
   <h3>Problems</h3>
@@ -109,6 +114,11 @@
   <button id="guideClose" type="button">Close</button>
 </section>
 
+<div id="folderBar" class="folderbar" hidden>
+  <span id="folderBarText"></span>
+  <button type="button" id="folderBarGo" class="dl"></button>
+  <button type="button" id="folderBarNo" class="mini">Not now</button>
+</div>
 <div id="barEl" class="qbar" hidden></div>
 <div id="statusEl" class="status" role="status" aria-live="polite">Loading…</div>
 <main id="listEl" class="list" role="tabpanel"></main>
@@ -129,6 +139,7 @@
 <script src="lib/mp4.js"></script>
 <script src="lib/dash.js"></script>
 <script src="lib/store.js"></script>
+<script src="lib/folder.js"></script>
 <script src="vendor/mux.min.js"></script>
 <script src="vendor/hls.light.min.js"></script>
 <script src="lib/engine.js"></script>
