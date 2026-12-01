@@ -15,10 +15,16 @@ To update, replace the folder's files with a new download and press reload on th
 
 Files go to your Downloads folder, inside `FetchAll`.
 
-If your browser asks where to save every file, press **Choose folder** in the FetchAll panel (also in Settings). FetchAll then writes straight into that folder and nothing is asked.
-Chrome does not accept Downloads itself, so pick or make a folder inside it, and choose **Allow on every visit** if asked.
+**If your browser asks where to save every file** (Brave does by default), no extension can switch that off, but you can:
+
+- **Simplest:** switch off **Ask where to save each file before downloading** in the browser's download settings. In Brave, the FetchAll panel has a button that opens them. This applies to all your downloads.
+- **Chrome and Edge, to keep it asking for other downloads:** press **Choose folder** in the panel. FetchAll then writes straight into that folder.
+- **Brave, to keep it asking for other downloads:** open `brave://flags/#file-system-access-api`, set it to **Enabled**, relaunch, then choose a folder in FetchAll's Settings.
+- **Firefox:** only the first way, in its own download settings.
+
+About a chosen folder: the browser does not accept Downloads itself, so pick or make a folder inside it, and choose **Allow on every visit** if asked.
 For files saved this way, History has no **Open** or **Show in folder**, and the page has to stay open until the download finishes.
-Program files still go through the browser. Firefox has no folder choice: there, switch off the asking in its download settings.
+Program files still go through the browser.
 
 ## Use
 
@@ -39,7 +45,7 @@ FetchAll does not copy or store your cookies or sign-in headers, so some streams
 
 ## Privacy
 
-Requests go to the sites that host a page's media: stream lists and the size of a few stream pieces (to show qualities and sizes, can be switched off), what you choose to save, and feeds you follow.
+Requests go to the sites that host a page's media: stream lists and the size of a few stream pieces, or the pieces themselves when the server will not give a size (to show qualities and sizes, can be switched off), what you choose to save, and feeds you follow.
 A check for a new version is off unless you switch it on or press the button; it asks `api.github.com`.
 
 ## Licence

@@ -1329,6 +1329,7 @@ async function handle(msg, sender) {
     }
     case "open-tab": await openStandalone(tabId, String(msg.mode || "show").slice(0, 12)); return { ok: true };
     case "folder-open": await openFolderPage(); return { ok: true };
+    case "save-setting-open": await chrome.tabs.create({ url: "chrome://settings/downloads" }); return { ok: true };
     case "feeds-check": await checkFeeds(); return { ok: true };
     case "dev-media": {
       const e = tabs.get(tabId);

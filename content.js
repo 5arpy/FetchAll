@@ -359,16 +359,19 @@
   // the page itself navigates away.
   let wrap = null, win = null, iframe = null, statusSpan = null;
   let hidden = true, minimized = false, readySeen = false, blocked = false, creating = false, docked = false, theme = "auto";
-  const geom = { left: Math.max(8, window.innerWidth - 440), top: 72, width: 412, height: 600 };
+  // height is the most it grows to; until the person resizes it, it fits its content
+  const geom = { left: Math.max(8, window.innerWidth - 356), top: 64, width: 340, height: 470, sized: false };
+  let fitHeight = 0, barEl = null;
   const shown = { ...geom }; // geom fitted to this window
   // remembered between pages (size and place only)
   let geomSaved = null;
   function loadGeom() {
     try {
-      chrome.storage.local.get("fetchall_geom").then((o) => {
-        const g = o && o.fetchall_geom;
+      chrome.storage.local.get("fetchall_geom2").then((o) => {
+        const g = o && o.fetchall_geom2;
         if (!g) return;
         for (const k of ["left", "top", "width", "height"]) if (Number.isFinite(g[k])) geom[k] = g[k];
+        geom.sized = !!g.sized;
         docked = !!g.docked;
         applyGeom();
       }).catch(() => {});
@@ -376,7 +379,7 @@
   }
   function saveGeom() {
     clearTimeout(geomSaved);
-    geomSaved = setTimeout(() => { try { chrome.storage.local.set({ fetchall_geom: { ...geom, docked } }).catch(() => {}); } catch {} }, 300);
+    geomSaved = setTimeout(() => { try { chrome.storage.local.set({ fetchall_geom2: { ...geom, docked } }).catch(() => {}); } catch {} }, 300);
   }
 
   function panelCommand(mode) {
@@ -389,8 +392,9 @@
     if (!win) return;
     const vw = window.innerWidth, vh = window.innerHeight;
     // fit what is shown to the window, but keep the size the person chose for when it grows back
-    shown.width = Math.max(300, Math.min(vw - 16, geom.width));
-    shown.height = Math.max(180, Math.min(vh - 16, geom.height));
+    shown.width = Math.max(290, Math.min(vw - 16, geom.width));
+    const want = !geom.sized && fitHeight ? Math.min(geom.height, fitHeight + ((barEl && barEl.offsetHeight) || 30) + 2) : geom.height;
+    shown.height = Math.max(150, Math.min(vh - 16, want));
     shown.left = Math.max(-shown.width + 120, Math.min(vw - 80, geom.left));
     // on short windows the whole panel must stay on screen, or its bottom bar is unreachable
     shown.top = Math.max(0, Math.min(minimized ? vh - 40 : vh - shown.height - 8, geom.top));
@@ -417,13 +421,13 @@
       .win { position: fixed; display: flex; flex-direction: column; background: #151a24; border: 1px solid #2c3650;
         border-radius: 12px; overflow: hidden; z-index: 2147483647; box-shadow: 0 20px 60px rgba(0,0,0,.55);
         font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #eef2fa; }
-      .bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: #1a2233; border-bottom: 1px solid #2c3650; cursor: move; user-select: none; touch-action: none; }
-      .t { font-weight: 700; white-space: nowrap; }
+      .bar { display: flex; align-items: center; gap: 4px; padding: 3px 5px 3px 8px; background: #1a2233; border-bottom: 1px solid #2c3650; cursor: move; user-select: none; touch-action: none; }
+      .t { font-weight: 700; font-size: 12px; white-space: nowrap; }
       .st { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa7c2; font-size: 11px; }
-      button { background: #242e44; border: 1px solid #2c3650; color: #fff; border-radius: 8px; min-width: 28px; height: 26px; cursor: pointer; font: inherit; }
+      button { background: #242e44; border: 1px solid #2c3650; color: #fff; border-radius: 6px; min-width: 22px; height: 21px; cursor: pointer; font: 11px/1 system-ui, sans-serif; }
       button:hover, button:focus-visible { background: #2e3a55; outline: 2px solid #4c8dff; outline-offset: 1px; }
       iframe { border: 0; width: 100%; flex: 1; min-height: 0; background: #151a24; }
-      .grip { position: absolute; right: 0; bottom: 0; width: 24px; height: 24px; cursor: nwse-resize; touch-action: none;
+      .grip { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; touch-action: none;
         background: linear-gradient(135deg, transparent 55%, #6b7a99 55%); }
       @media (pointer: coarse) { button { min-width: 44px; height: 40px; } .grip { width: 36px; height: 36px; } }
       ${theme === "light" ? LIGHT : theme === "auto" ? "@media (prefers-color-scheme: light) {" + LIGHT + "}" : ""}`;
@@ -432,9 +436,11 @@
     win.setAttribute("role", "dialog");
     win.setAttribute("aria-label", "FetchAll");
     const bar = document.createElement("div");
+    barEl = bar;
     bar.className = "bar";
     const title = document.createElement("span");
     title.className = "t"; title.textContent = "FetchAll";
+    try { title.title = "FetchAll " + chrome.runtime.getManifest().version; } catch {}
     statusSpan = document.createElement("span");
     statusSpan.className = "st"; statusSpan.setAttribute("aria-live", "polite");
     const minBtn = document.createElement("button");
@@ -472,7 +478,7 @@
     });
     bar.addEventListener("pointermove", (e) => { if (drag) { geom.left = e.clientX - drag.x; geom.top = e.clientY - drag.y; applyGeom(); } });
     bar.addEventListener("pointerup", () => { if (drag) { geom.left = shown.left; geom.top = shown.top; saveGeom(); } drag = null; });
-    grip.addEventListener("pointerdown", (e) => { e.stopPropagation(); geom.width = shown.width; geom.height = shown.height; rs = { x: e.clientX, y: e.clientY, w: geom.width, h: geom.height }; try { grip.setPointerCapture(e.pointerId); } catch {} });
+    grip.addEventListener("pointerdown", (e) => { e.stopPropagation(); geom.sized = true; geom.width = shown.width; geom.height = shown.height; rs = { x: e.clientX, y: e.clientY, w: geom.width, h: geom.height }; try { grip.setPointerCapture(e.pointerId); } catch {} });
     grip.addEventListener("pointermove", (e) => { if (rs) { geom.width = rs.w + e.clientX - rs.x; geom.height = rs.h + e.clientY - rs.y; applyGeom(); } });
     grip.addEventListener("pointerup", () => { if (rs) { geom.width = shown.width; geom.height = shown.height; saveGeom(); } rs = null; });
     window.addEventListener("resize", applyGeom);
@@ -483,6 +489,7 @@
       const d = e.data;
       if (!d || typeof d !== "object") return;
       if (d.__fetchall === "ready") readySeen = true;
+      else if (d.__fetchall === "fit") { fitHeight = Math.max(0, Math.min(2000, Number(d.height) || 0)); applyGeom(); }
       else if (d.__fetchall === "status" && statusSpan) {
         statusSpan.textContent = String(d.text || "").slice(0, 160);
         // leaving the page would stop these downloads: the browser asks first

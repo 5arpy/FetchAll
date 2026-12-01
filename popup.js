@@ -163,7 +163,8 @@
       say("Cleared. Play the video again to bring items back.");
     };
     $("settingsBtn").onclick = () => togglePane("settingsPane", "settingsBtn");
-    $("folderBtn").onclick = $("folderBarGo").onclick = () => bg({ kind: "folder-open" });
+    $("folderBtn").onclick = $("folderBarOther").onclick = () => bg({ kind: "folder-open" });
+    $("folderBarGo").onclick = () => bg({ kind: !FA.folder.canPick() && navigator.brave ? "save-setting-open" : "folder-open" });
     $("folderBarNo").onclick = async () => { await chrome.storage.local.set({ fetchall_folder_later: true }); paintFolder(); };
     window.addEventListener("focus", () => paintFolder());
     paintFolder();
@@ -236,17 +237,24 @@
     const F = FA.folder, can = F.canPick();
     const s = await F.state();
     FOLDER = s.access === "none" ? "" : s.name;
-    $("folderRow").hidden = !can;
-    $("folderBtn").textContent = s.handle ? "Change the save folder…" : "Choose a folder to save into…";
-    $("folderState").textContent = !s.handle ? "Files written into a chosen folder never open a \"Save as\" window."
+    const brave = !!navigator.brave;
+    $("folderBtn").textContent = !can ? "Stop the \"Save as\" window…" : s.handle ? "Change the save folder…" : "Choose a folder to save into…";
+    $("folderState").textContent = !can ? (brave ? "Brave asks where to save until you switch that off." : "If your browser asks where to save, only its own settings can stop it.")
+      : !s.handle ? "Files written into a chosen folder never open a \"Save as\" window."
       : s.access === "granted" ? `Saving into the folder "${s.name}". The browser does not ask.` : `The folder "${s.name}" needs one click to allow saving again.`;
     const later = (await chrome.storage.local.get("fetchall_folder_later")).fetchall_folder_later;
-    const need = can && (s.handle ? s.access !== "granted" : !later);
+    const need = s.handle && can ? s.access !== "granted" : !later;
     $("folderBar").hidden = !need;
     if (!need) return;
-    $("folderBarText").textContent = s.handle ? `Allow saving into "${s.name}" again.` : "Does your browser ask \"Save as\" for every file? Choose a folder once and it will not.";
-    $("folderBarGo").textContent = s.handle ? "Allow" : "Choose folder";
-    $("folderBarNo").hidden = !!s.handle;
+    const allow = can && !!s.handle;
+    $("folderBarText").textContent = allow ? `Allow saving into "${s.name}" again.`
+      : can ? "Does your browser ask \"Save as\" for every file? Choose a folder once and it will not."
+      : brave ? "To stop Brave asking where to save every file, switch off \"Ask where to save each file\"."
+      : "If your browser asks where to save every file, switch that off in its download settings.";
+    $("folderBarGo").textContent = allow ? "Allow" : can ? "Choose folder" : brave ? "Open that setting" : "How";
+    $("folderBarOther").hidden = can || !brave;
+    $("folderBarNo").hidden = allow;
+    $("folderBarNo").textContent = can ? "Not now" : "Done";
   }
 
   function fillSettings() {
@@ -314,9 +322,11 @@
         await refreshVideos(); // the list is folded before the card shows what was read
         c.probe = p; c.probing = false; probing--;
         probeNext();
+        c.weighing = !!(p && p.ok);
         if (VIEW === "page") render();
         // the real sizes arrive a moment later
-        if (await engine.weigh(p, v.pageUrl || PAGE.url, v.frameId) && VIEW === "page") render();
+        try { await engine.weigh(p, v.pageUrl || PAGE.url, v.frameId); }
+        finally { c.weighing = false; if (VIEW === "page") render(); }
       });
     }
   }
@@ -341,6 +351,8 @@
     for (const k of Object.keys(next).slice(0, Math.max(0, Object.keys(next).length - 200))) delete next[k];
     chrome.storage.local.set({ fetchall_sitequality: next });
   }
+  // measured size, else one worked out from a declared average; never from a peak
+  const sizeFor = (p, q) => q.bytes || (q.avg ? U.estBytes(q.bw, p.duration) : 0);
   const variantOf = (p, c) => (p && p.kind === "master" ? p.variants.find((x) => x.url === c.sel) || p.variants[FA.hls.pickVariantIndex(p.variants, wantedHeight())] : null);
   const dashHeight = (p, c) => c.sel || String(p.heights.find((h) => !wantedHeight() || h <= wantedHeight()) || p.heights[p.heights.length - 1]);
   function jobFor(v, c) {
@@ -590,7 +602,7 @@
       p && p.ok && p.variants.length === 1 && p.variants[0].bytes ? "~" + U.fmtSize(p.variants[0].bytes) : "",
       // the expected size of a stream is shown beside each quality
       p && p.subs.length ? p.subs.length + " subtitle track(s)" : "",
-      c.probing ? "checking qualities…" : ""
+      c.probing ? "checking qualities…" : c.weighing ? "measuring size…" : ""
     ].filter(Boolean);
     const badges = [
       isMain ? ["main", "Main video"] : null,
@@ -612,7 +624,7 @@
     if (p && p.kind === "master" && p.variants.length > 1) {
       const sel = el("select", { class: "qsel", "aria-label": "Quality of " + name });
       for (const q of p.variants) {
-        const est = q.bytes || U.estBytes(q.bw, p.duration);
+        const est = sizeFor(p, q);
         // two entries of the same height differ in bitrate or codec: say which is which
         const twin = p.variants.some((o) => o !== q && o.label === q.label);
         const detail = twin ? " " + [q.bw ? Math.round(q.bw / 1000) + " kbps" : "", codecName(q.codecs)].filter(Boolean).join(" ") : "";
@@ -693,8 +705,8 @@
     const prog = el("div", { class: "prog" + (c.running ? " on" : ""), role: "progressbar", "aria-label": "Progress of " + name, "aria-valuemin": "0", "aria-valuemax": "100" }, [el("i")]);
     const pct = el("div", { class: "pct on" });
     const errBox = el("div", { class: "err", hidden: true });
-    main.append(...[choose.childNodes.length ? choose : null].filter(Boolean), row, menu, prog, pct, errBox);
-    const node = el("article", { class: "card" + (v.stale ? " old" : "") + (isMain ? " is-main" : ""), "data-url": v.url, "data-key": v.url, "aria-label": name }, [picture, main]);
+    const acts = el("div", { class: "card-acts" }, [choose.childNodes.length ? choose : null, row, menu, prog, pct, errBox].filter(Boolean));
+    const node = el("article", { class: "card" + (v.stale ? " old" : "") + (isMain ? " is-main" : ""), "data-url": v.url, "data-key": v.url, "aria-label": name }, [picture, main, acts]);
     const slot = FA.media.slot(v);
     if (slot) node.append(slot);
     node.addEventListener("mouseenter", () => FA.media.outline(v, false));
@@ -710,7 +722,9 @@
     prog.setAttribute("aria-valuenow", String(pr.pct || 0));
     const r = c.res;
     pct.className = "pct on" + (!c.running && r ? (r.partial ? " warn" : " good") : "");
-    pct.textContent = c.running ? `${c.recording ? "" : (pr.pct || 0) + "% · "}${pr.note || ""}${pr.bytes ? " · " + U.fmtSize(pr.bytes) : ""}`
+    // once some of it is here, what is left to come is a better guide than any estimate
+    const whole = !c.recording && pr.bytes && pr.pct >= 5 && pr.pct < 98 ? " of about " + U.fmtSize((pr.bytes * 100) / pr.pct) : "";
+    pct.textContent = c.running ? `${c.recording ? "" : (pr.pct || 0) + "% · "}${pr.note || ""}${pr.bytes ? " · " + U.fmtSize(pr.bytes) + whole : ""}`
       : r ? `${r.skipped ? "Not downloaded again" : r.partial ? "◐ Saved, partial" : "✓ Saved"}: ${r.outName.split(/[\\/]/).pop()} (${U.fmtSize(r.size)})${r.checked ? ". " + r.checked : ""}${r.notes.length ? " — " + r.notes.join(" ") : ""}` : "";
     if (c.error && !c.running) {
       const e = c.error;
@@ -790,7 +804,8 @@
     if (!list.length) return say("Nothing here can be downloaded.", "warn");
     const opts = { number: false, playlist: false };
     if (list.length > 1) {
-      const bytes = list.reduce((n, v) => { const p = card(v.url).probe, q = variantOf(p && p.ok ? p : null, card(v.url)); return n + (q ? q.bytes || U.estBytes(q.bw, p.duration) : v.size || 0); }, 0);
+      const each = list.map((v) => { const p = card(v.url).probe, q = variantOf(p && p.ok ? p : null, card(v.url)); return q ? sizeFor(p, q) : v.size || 0; });
+      const bytes = each.every(Boolean) ? each.reduce((n, b) => n + b, 0) : 0; // a total with holes would mislead
       const left = chosen.length ? 0 : all.length - list.length;
       const box = (key, text) => { const i = el("input", { type: "checkbox" }); i.onchange = () => { opts[key] = i.checked; }; return el("label", { class: "picklabel" }, [i, el("span", { text })]); };
       const choice = await ask(`Download ${list.length} items${bytes ? " (" + W.sizeRange(bytes, U.fmtSize) + ")" : ""}?${left ? ` ${left} older or advert item(s) are left out.` : ""}`,

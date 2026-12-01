@@ -11,6 +11,14 @@
   if (!/^https?:\/\//.test(target)) target = "";
   const post = (msg) => { if (!target && msg.type !== "ready") return; try { parent.postMessage({ __fetchall: msg.type, ...msg }, target || "*"); } catch {} };
   post({ type: "ready" });
+  // how tall the panel's content is, so the window around it need not be taller
+  let tall = 0;
+  const fit = () => {
+    const h = Math.ceil(document.body.getBoundingClientRect().height);
+    if (Math.abs(h - tall) > 3) { tall = h; post({ type: "fit", height: h }); }
+  };
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(document.body);
+  setInterval(fit, 500);
   let last = "";
   setInterval(() => {
     const on = document.querySelectorAll(".prog.on").length;

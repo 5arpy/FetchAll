@@ -242,3 +242,64 @@ body.big-text .toolbar{padding:4px 8px;margin-top:4px}
 /* queue names */
 .card-title.renamable{cursor:text;text-decoration:underline dotted;text-underline-offset:3px}
 .nameall{flex:1 1 100%;display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid currentColor;border-radius:8px}
+
+/* cards: controls run under both the picture and the name */
+.card-acts{grid-column:1/-1;min-width:0;margin-top:-4px}
+.card-acts:empty{display:none}
+
+/* the small window on a web page */
+body.framed{min-height:0;font-size:12px}
+.framed .headwrap{padding:4px 6px;gap:3px}
+.framed .tabs{gap:2px;flex-basis:210px}
+.framed .tabs button{min-height:24px;padding:0 2px;font-size:11px;border-radius:6px;box-shadow:none}
+.framed .top-actions{gap:2px}
+.framed .top-actions button{width:24px;min-width:24px;min-height:24px;border-radius:6px}
+.framed #settingsBtn::after{font-size:13px}
+.framed #helpBtn::after{font-size:12px}
+.framed .status{padding:0 8px 3px;font-size:11px}
+.framed .status:empty{display:none}
+.framed .list{gap:5px;padding:0 6px}
+.framed .paste{margin:0}
+.framed .card{grid-template-columns:62px minmax(0,1fr);gap:4px 7px;padding:6px;border-radius:8px}
+.framed .thumb{width:62px;height:39px;border-radius:5px}
+.framed .thumb .nothumb{font-size:14px}
+.framed .badge-type{display:none}
+.framed .badge-dur{right:2px;bottom:2px;font-size:10px;padding:0 3px}
+.framed .thumb .onthumb{left:1px;top:1px;bottom:auto;padding:1px}
+.framed .thumb .onthumb input{width:13px;height:13px}
+.framed .card-title{font-size:12px;line-height:1.25;-webkit-line-clamp:2}
+.framed .card-title.open{-webkit-line-clamp:unset}
+.framed .meta{font-size:11px;margin-top:1px}
+.framed .badges{margin-top:2px;gap:3px}
+.framed .badge{font-size:10px;padding:0 5px}
+.framed .card-acts{margin-top:0;display:flex;flex-wrap:wrap;column-gap:5px;align-items:center}
+.framed .card-acts>*{flex:1 1 100%;min-width:0}
+.framed .card-acts>.choose{flex:1 1 118px;margin-top:2px}
+.framed .card-acts>.choose+.row{flex:1 1 150px;margin-top:2px}
+.framed .card-acts>.row{margin-top:2px;gap:4px}
+.framed .choose .field>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.framed .card-acts button,.framed .card-acts select{min-height:26px;font-size:11px;border-radius:6px;padding:0 7px}
+.framed .card-acts .primary{min-width:68px;min-height:26px;font-size:12px}
+.framed .card-acts .icon-btn{min-width:26px;padding:0}
+.framed details.extra{margin-top:1px}
+.framed details.extra>summary{font-size:11px;padding:0}
+.framed .prog{margin-top:4px}
+.framed .toolbar{padding:5px 6px;margin-top:5px;gap:4px}
+.framed .toolbar button{min-height:26px;font-size:11px;border-radius:6px}
+.framed .folderbar{margin:3px 6px;padding:5px 7px;font-size:11px;gap:4px}
+.framed .folderbar span{flex-basis:100%}
+.framed .folderbar button{min-height:24px;font-size:11px;border-radius:6px}
+
+/* the same small scale in every tab of the window on a page */
+body.framed button,body.framed select{min-height:26px;font-size:11px;border-radius:6px;padding:0 7px}
+body.framed input[type=text],body.framed input[type=url],body.framed input[type=search],body.framed input[type=number],body.framed input[type=time]{min-height:26px;font-size:11px;border-radius:6px;padding:3px 6px}
+body.framed .tabs button{min-height:24px;padding:0 2px}
+body.framed .qbar{margin:0 6px 6px;padding:6px;gap:4px;border-radius:8px}
+body.framed .qbar.flat{margin:0}
+body.framed .row{gap:4px;margin-top:4px}
+body.framed .batch,body.framed .hint,body.framed .qnote,body.framed .qnote-inline,body.framed .pct,body.framed .check,body.framed .field,body.framed .line{font-size:11px}
+body.framed .group{font-size:10px;margin:2px 0 0}
+body.framed .settings,body.framed .guide{margin:0 6px 8px;padding:8px;gap:5px;border-radius:8px}
+body.framed .ask,body.framed .toast{margin:5px 6px;padding:7px;font-size:11px}
+body.framed .empty,body.framed .empty-card{padding:6px;font-size:11px}
+body.framed .toolbar button{min-height:26px}

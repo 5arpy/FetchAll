@@ -9,6 +9,18 @@
 <body>
 <main>
   <h1>Where should FetchAll save?</h1>
+  <section id="cannot" hidden>
+    <p>No extension can switch off your browser's "Save as" window: only you can, once.</p>
+    <h2>Simplest: stop the browser asking (10 seconds)</h2>
+    <p>Switch off <b>Ask where to save each file</b> in the download settings. FetchAll then saves into <b>Downloads\FetchAll</b>. Your other downloads stop asking too.</p>
+    <p><button id="openSetting" type="button">Open download settings</button></p>
+    <div id="braveWay" hidden>
+      <h2>Or keep Brave asking, except for FetchAll</h2>
+      <p>Brave ships with folder access switched off. Set <b>File System Access API</b> to <b>Enabled</b>, press <b>Relaunch</b>, then open this page again from FetchAll's Settings and choose a folder. That switch also lets websites ask to open files, as Chrome does.</p>
+      <p><button id="openFlag" type="button">Open that switch</button></p>
+    </div>
+  </section>
+  <div id="can">
   <p id="why">Pick a folder once. FetchAll then writes files straight into it, and your browser does not ask "Save as" for them.</p>
   <p id="now" role="status" aria-live="polite"></p>
   <p>
@@ -18,6 +30,7 @@
   </p>
   <p>The browser does not let an extension use <b>Downloads</b> itself: pick another folder, or make one inside Downloads (for example <b>Downloads\FetchAll</b>).</p>
   <p>If the browser asks how long to allow it, choose <b>Allow on every visit</b>.</p>
+  </div>
 </main>
 <script src="lib/folder.js"></script>
 <script src="folder-page.js"></script>

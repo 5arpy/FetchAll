@@ -10,7 +10,14 @@
     $("allow").textContent = `Allow saving into "${s.name}"`;
     $("stop").hidden = !s.handle;
     $("pick").textContent = s.handle ? "Choose another folder…" : "Choose folder…";
-    if (!F.canPick()) { $("pick").hidden = true; say("This browser cannot write into a chosen folder. Switch off \"always ask where to save\" in its download settings instead."); return; }
+    if (!F.canPick()) {
+      $("can").hidden = true;
+      $("cannot").hidden = false;
+      $("braveWay").hidden = !navigator.brave;
+      // Firefox does not let an extension open its settings
+      $("openSetting").hidden = /Firefox\//.test(navigator.userAgent);
+      return;
+    }
     if (!s.handle) say("No folder chosen yet.");
     else if (s.access === "granted") say(`${done ? "Done. " : ""}Files are saved into the folder "${s.name}". You can close this window.`);
     else say(`The folder "${s.name}" needs your permission again.`);
@@ -32,5 +39,7 @@
     await paint(true);
   };
   $("stop").onclick = async () => { await F.clear(); await paint(); };
+  $("openSetting").onclick = () => chrome.tabs.create({ url: "chrome://settings/downloads" });
+  $("openFlag").onclick = () => chrome.tabs.create({ url: "chrome://flags/#file-system-access-api" });
   await paint();
 })();
